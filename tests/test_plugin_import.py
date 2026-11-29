@@ -2388,6 +2388,18 @@ def test_table_captions_with_markup_and_line_breaks():
     assert metrics["expected_caption_labels"] == ["2b", "4", "５a"]
 
 
+def test_table_caption_match_starts_on_the_caption_line():
+    from sneeze.tpn.ocr_vllm import _TABLE_CAPTION_RE
+
+    preceding_lines = "<section>\n\n"
+    document = preceding_lines + "<strong>Table 14</strong>"
+    match = _TABLE_CAPTION_RE.search(document)
+
+    assert match is not None
+    assert match.start() == len(preceding_lines)
+    assert match.group(1) == "14"
+
+
 def test_grounded_recall_ignores_layout_markers_but_keeps_table_numbers():
     from sneeze.tpn.ocr_vllm import table_completion_metrics
 
