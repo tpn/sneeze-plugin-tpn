@@ -21,8 +21,8 @@
       "reserve_bytes": 2147483648,
       "stages": {
         "grounded_ocr": {
-          "confirmed_pages_per_second": 0.06735672161077187,
-          "observed_peak_memory_bytes": 22367502336,
+          "confirmed_pages_per_second": 0.07140971382338196,
+          "observed_peak_memory_bytes": 22386376704,
           "settings": {
             "attention_backend": "auto",
             "batch_size": 1,
@@ -43,8 +43,8 @@
           }
         },
         "markdown": {
-          "confirmed_pages_per_second": 0.05449509434070843,
-          "observed_peak_memory_bytes": 4563402752,
+          "confirmed_pages_per_second": 0.05397766797056801,
+          "observed_peak_memory_bytes": 4582277120,
           "settings": {
             "backend": "official-two-step-transformers",
             "batch_size": 2,
@@ -63,8 +63,8 @@
       "reserve_bytes": 2147483648,
       "stages": {
         "grounded_ocr": {
-          "confirmed_pages_per_second": 0.07150004559796241,
-          "observed_peak_memory_bytes": 47493480448,
+          "confirmed_pages_per_second": 0.07312617646306771,
+          "observed_peak_memory_bytes": 47512354816,
           "settings": {
             "attention_backend": "auto",
             "batch_size": 3,
@@ -85,8 +85,8 @@
           }
         },
         "markdown": {
-          "confirmed_pages_per_second": 0.04874890216253608,
-          "observed_peak_memory_bytes": 6830424064,
+          "confirmed_pages_per_second": 0.0530633962049441,
+          "observed_peak_memory_bytes": 6849298432,
           "settings": {
             "backend": "official-two-step-transformers",
             "batch_size": 4,
@@ -110,28 +110,28 @@
   "pipeline_definition_sha256": "3f438a3f6c83ede025bb5e1f302750300a0a2236203271145af5712aead1fa47",
   "pipeline_id": "local-mineru25",
   "profile_id": "local-mineru25-nvidia-rtx-pro-6000-blackwell-sm120-96gb",
-  "profile_sha256": "368531b003418d2cb0749949e8e842a6db929d8bb7e71b62ddaac0e3d2af2c51",
+  "profile_sha256": "a6cc85d1860e3e73365da87175468c285f6279dbd991d25a8637180a15be1737",
   "qualification": {
     "evidence": [
       {
         "all_pass": true,
-        "experiment_sha256": "d7254c1a2a27cf35d47f06918f2ff3076106e9497b69228ed12dac1cc7cb1aea",
+        "experiment_sha256": "bdc055051d67ac0436a08103e61c58aa3e261a10bc10f9bd36009a53b6f0b6a9",
         "manifest_sha256": "750775d33387ba5387b6ae96d558b9c82aaeb6c0ae67c76c5c74a31c2a3ca8dc",
         "memory_tier": "25",
         "provenance_complete": true,
         "repeats": 5,
         "suite_id": "cuphoton-three-page-smoke",
-        "summary_sha256": "1f95d971cd4c4bb3d0c5b17f070c397b464f297b58a42aabd7142638e398e3fe"
+        "summary_sha256": "e84ff413a067ac5b6445b732942124213cacb7e759a89ed41ef3a060d61d55bc"
       },
       {
         "all_pass": true,
-        "experiment_sha256": "bf06d24575210234f20e4b47642a91ccb151ef2281346250aa1946ecade724ee",
+        "experiment_sha256": "f8a65cd58c211160bbb74264c1a2d46994c3bab7f2c558289d61d06e5c293044",
         "manifest_sha256": "750775d33387ba5387b6ae96d558b9c82aaeb6c0ae67c76c5c74a31c2a3ca8dc",
         "memory_tier": "50",
         "provenance_complete": true,
         "repeats": 5,
         "suite_id": "cuphoton-three-page-smoke",
-        "summary_sha256": "9f98b80fb38df4e1d4f67a4173f08452639740a569ff6de1661ee5a40ddbc63d"
+        "summary_sha256": "30e2eeafd11eaa48993388b31e8d4310694eacfeb2c65476258b9ccd8b88a1f3"
       }
     ],
     "policy_sha256": "ab65f1f22b4a75005c81f511fdfeee213ff1f0c1c1c1810329cf6ff3fd266d87",
@@ -156,7 +156,7 @@
         "dtype": "bfloat16",
         "engine": "vllm",
         "engine_version": "0.21.1rc1.dev438+g4ff865c38",
-        "implementation_sha256": "57a50cdd0812a0ad1f406d11200850ed69e05a4df1d22f5b2f6164904cd34aac",
+        "implementation_sha256": "7184ac5f44cd367b34f9927a2afbb34e0284e58e8619b6856fdccfe736dd8a92",
         "installed_distributions_count": 196,
         "installed_distributions_sha256": "c8cee951b2ae2795c211d39ef625984ed8a8b13170c7cf51bd8be4a333ac3c10",
         "packages": {

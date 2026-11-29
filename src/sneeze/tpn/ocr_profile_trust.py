@@ -13,8 +13,8 @@ from __future__ import annotations
 
 TRUSTED_QUALIFIED_PROFILE_SHA256S: frozenset[str] = frozenset(
     {
-        "e3e1df959942b96141d0dbbfa65b47ded5bedede446a141461d0d77ef15b3aef",
-        "368531b003418d2cb0749949e8e842a6db929d8bb7e71b62ddaac0e3d2af2c51",
+        "5bfa4397226d58458b3427f2964aa42d2ac7e8239c6f92a30cb2a822366bbf7d",
+        "a6cc85d1860e3e73365da87175468c285f6279dbd991d25a8637180a15be1737",
     }
 )
 

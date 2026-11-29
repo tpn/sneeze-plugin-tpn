@@ -2373,6 +2373,65 @@ def test_markdown_quality_accepts_supported_repetition():
     assert quality["flags"] == []
 
 
+def test_table_captions_with_markup_and_line_breaks():
+    from sneeze.tpn.ocr_vllm import table_completion_metrics
+
+    source = (
+        "********\n"
+        "See Table 3 in the appendix.\n"
+        "<p> **Table 2B**\r\n"
+        "__Table\n4\n"
+        "\u00a0<t>_TaBlE ５a\n"
+        "<incomplete Table 7\n"
+    )
+    metrics = table_completion_metrics("", source, source)
+    assert metrics["expected_caption_labels"] == ["2b", "4", "５a"]
+
+
+def test_table_caption_match_starts_on_the_caption_line():
+    from sneeze.tpn.ocr_vllm import _TABLE_CAPTION_RE
+
+    preceding_lines = "<section>\n\n"
+    document = preceding_lines + "<strong>Table 14</strong>"
+    match = _TABLE_CAPTION_RE.search(document)
+
+    assert match is not None
+    assert match.start() == len(preceding_lines)
+    assert match.group(1) == "14"
+
+
+def test_table_caption_formatting_repetitions_are_possessive():
+    from sneeze.tpn.ocr_vllm import _TABLE_CAPTION_RE
+
+    # Guard the single-pass design without timing a document parse.
+    prefix, caption, _ = _TABLE_CAPTION_RE.pattern.partition(r"table\s+")
+    assert caption
+    assert prefix.endswith(")*+")
+    assert r"<[^>\n]++>" in prefix
+
+
+def test_table_caption_scan_finishes_on_project_markdown():
+    import subprocess
+    from pathlib import Path
+
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    worker = """
+import sys
+from sneeze.tpn.ocr_vllm import table_completion_metrics
+
+document = sys.stdin.read()
+metrics = table_completion_metrics(document, document, document)
+assert not metrics["missing_caption_labels"]
+"""
+    with readme.open(encoding="utf-8") as source:
+        subprocess.run(
+            [sys.executable, "-c", worker],
+            stdin=source,
+            timeout=10,
+            check=True,
+        )
+
+
 def test_grounded_recall_ignores_layout_markers_but_keeps_table_numbers():
     from sneeze.tpn.ocr_vllm import table_completion_metrics
 
