@@ -2373,6 +2373,21 @@ def test_markdown_quality_accepts_supported_repetition():
     assert quality["flags"] == []
 
 
+def test_table_captions_with_markup_and_line_breaks():
+    from sneeze.tpn.ocr_vllm import table_completion_metrics
+
+    source = (
+        "********\n"
+        "See Table 3 in the appendix.\n"
+        "<p> **Table 2B**\r\n"
+        "__Table\n4\n"
+        "\u00a0<t>_TaBlE ５a\n"
+        "<incomplete Table 7\n"
+    )
+    metrics = table_completion_metrics("", source, source)
+    assert metrics["expected_caption_labels"] == ["2b", "4", "５a"]
+
+
 def test_grounded_recall_ignores_layout_markers_but_keeps_table_numbers():
     from sneeze.tpn.ocr_vllm import table_completion_metrics
 

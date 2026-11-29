@@ -860,8 +860,9 @@ def read_optional_text(path: str | None) -> str | None:
 
 _INTEGER_RE = re.compile(r"(?<![\w.])[-+]?\d+(?![\w.])")
 _WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
+# Start at the caption's own line and consume prefix tokens only once.
 _TABLE_CAPTION_RE = re.compile(
-    r"^\s*(?:(?:<[^>\n]+>|[*_]{1,2})\s*)*"
+    r"^(?:[^\S\n]|[*_]|<[^>\n]++>)*+"
     r"table\s+(\d+[a-z]?)\b",
     re.IGNORECASE | re.MULTILINE,
 )
