@@ -64,7 +64,7 @@ MINERU_WEIGHTS_SHA256 = (
 # focused unit suite and GPU qualification.  The placeholders are replaced at
 # the end of a source-changing qualification cycle.
 DEEPSEEK_IMPLEMENTATION_SHA256 = (
-    "57a50cdd0812a0ad1f406d11200850ed69e05a4df1d22f5b2f6164904cd34aac"
+    "7184ac5f44cd367b34f9927a2afbb34e0284e58e8619b6856fdccfe736dd8a92"
 )
 MINERU_IMPLEMENTATION_SHA256 = (
     "688020ba33a8f381ea63fc8f9a9c7bac2bc81dd2c093b8836c6b2464850e887e"

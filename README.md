@@ -672,7 +672,7 @@ launcher identity is independently recorded and reviewed.
 The plugin bundles two trusted execution profiles:
 
 - `local-mineru25-nvidia-rtx-a6000-sm86-48gb`, profile SHA-256
-  `e3e1df959942b96141d0dbbfa65b47ded5bedede446a141461d0d77ef15b3aef`,
+  `5bfa4397226d58458b3427f2964aa42d2ac7e8239c6f92a30cb2a822366bbf7d`,
   covers the NVIDIA RTX A6000 (SM86, 51,527,024,640 bytes) at the 25%, 50%,
   and maximum-safe tiers. DeepSeek uses Triton MoE and batch 3 with 2, 1, and
   1 GiB of engine headroom at 25%, 50%, and max respectively. MinerU uses
@@ -684,7 +684,7 @@ The plugin bundles two trusted execution profiles:
   auto` can select this profile only when the live GPU and both registered
   runtime identities match it.
 - `local-mineru25-nvidia-rtx-pro-6000-blackwell-sm120-96gb`, profile SHA-256
-  `368531b003418d2cb0749949e8e842a6db929d8bb7e71b62ddaac0e3d2af2c51`,
+  `a6cc85d1860e3e73365da87175468c285f6279dbd991d25a8637180a15be1737`,
   covers the NVIDIA RTX PRO 6000 Blackwell (SM120, 102,641,958,912 bytes) at
   the 25% and 50% tiers. At 25%, DeepSeek uses Triton MoE, batch 1, and 4 GiB
   of headroom while MinerU uses batch 2. At 50%, DeepSeek uses batch 3 with
