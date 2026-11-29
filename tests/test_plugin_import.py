@@ -2400,6 +2400,16 @@ def test_table_caption_match_starts_on_the_caption_line():
     assert match.group(1) == "14"
 
 
+def test_table_caption_formatting_repetitions_are_possessive():
+    from sneeze.tpn.ocr_vllm import _TABLE_CAPTION_RE
+
+    # Guard the single-pass design without timing a document parse.
+    prefix, caption, _ = _TABLE_CAPTION_RE.pattern.partition(r"table\s+")
+    assert caption
+    assert prefix.endswith(")*+")
+    assert r"<[^>\n]++>" in prefix
+
+
 def test_grounded_recall_ignores_layout_markers_but_keeps_table_numbers():
     from sneeze.tpn.ocr_vllm import table_completion_metrics
 
