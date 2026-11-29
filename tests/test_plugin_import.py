@@ -2410,6 +2410,28 @@ def test_table_caption_formatting_repetitions_are_possessive():
     assert r"<[^>\n]++>" in prefix
 
 
+def test_table_caption_scan_finishes_on_project_markdown():
+    import subprocess
+    from pathlib import Path
+
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    worker = """
+import sys
+from sneeze.tpn.ocr_vllm import table_completion_metrics
+
+document = sys.stdin.read()
+metrics = table_completion_metrics(document, document, document)
+assert not metrics["missing_caption_labels"]
+"""
+    with readme.open(encoding="utf-8") as source:
+        subprocess.run(
+            [sys.executable, "-c", worker],
+            stdin=source,
+            timeout=10,
+            check=True,
+        )
+
+
 def test_grounded_recall_ignores_layout_markers_but_keeps_table_numbers():
     from sneeze.tpn.ocr_vllm import table_completion_metrics
 
