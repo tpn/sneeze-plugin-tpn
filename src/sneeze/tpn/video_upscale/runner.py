@@ -22,6 +22,7 @@ from pathlib import Path
 from threading import current_thread, main_thread
 
 from .sizing import parse_scale, parse_target_size
+from .time_range import time_settings
 
 WORKERS = Path(__file__).resolve().parent
 IMAGE = (
@@ -228,6 +229,12 @@ def plan(args, opts):
     selected = choice(opts, "model", "turbo", (*groups["all"], *groups))
     models = groups.get(selected, (selected,))
     size_settings, size_label = requested_size(opts)
+    times = time_settings(opts.get("start_time"), opts.get("end_time"))
+    time_suffix = ""
+    if "start" in times:
+        time_suffix += f"-from-{times['start']}"
+    if "end" in times:
+        time_suffix += f"-to-{times['end']}"
     if selected == "ltx" and opts.get("lookahead") is not None:
         raise ValueError("--lookahead applies only to Turbo and SeedVR2")
     specific = {
@@ -290,7 +297,7 @@ def plan(args, opts):
                 Path(output).expanduser()
                 if output
                 else (directory or source.parent)
-                / f"{source.stem}-{model}-{size_label}.mp4"
+                / f"{source.stem}-{model}-{size_label}{time_suffix}.mp4"
             )
             # Resolve the directory only so a final symlink is visible.
             dest = dest.parent.resolve() / dest.name
@@ -300,14 +307,14 @@ def plan(args, opts):
                     model,
                     source,
                     dest,
-                    settings(model, opts) | size_settings,
+                    settings(model, opts) | size_settings | times,
                     encoder_request=opts.get("encoder") or "auto",
                 )
             )
         if opts.get("compare"):
             size_suffix = "" if size_label == "2x" else f"-{size_label}"
             preview = dest.with_name(
-                f"{source.stem}-{selected}{size_suffix}-compare.mp4"
+                f"{source.stem}-{selected}{size_suffix}{time_suffix}-compare.mp4"
             )
             reserve(preview)
             jobs[-1].preview = preview
@@ -775,5 +782,16 @@ def execute(args, opts, stdout, stderr):
                     from .compare import render_preview
 
                     with staged_output(job.preview, force) as candidate:
-                        render_preview(job.source, renders, candidate, report)
+                        time_options = {
+                            k: job.settings[k]
+                            for k in ("start", "end")
+                            if k in job.settings
+                        }
+                        render_preview(
+                            job.source,
+                            renders,
+                            candidate,
+                            report,
+                            **time_options,
+                        )
                     print(job.preview, file=stdout, flush=True)

@@ -89,6 +89,30 @@ the requested output size with NVENC before inference and uses CPU x264 when
 NVENC cannot open it. An explicit `--encoder nvenc` reports the error.
 The available GPU memory still limits the model's working resolution.
 
+### Upscale part of a video
+
+Use `--start` and `--end` to select the part of each input to upscale.
+Each accepts seconds (`90.5`), minutes and seconds (`1:30.5`), or hours,
+minutes and seconds (`0:01:30.5`). Times are relative to the first
+displayed video frame. The start is inclusive and the end is exclusive.
+
+```sh
+sne uv --start 1:10 --end 1:30 input.mp4
+sne uv --end 15 input.mp4
+sne uv -m both --compare --start 0:01:30.5 input.mp4
+```
+
+Omitting a boundary uses the beginning or end of the input. An end
+beyond the video stops at EOF. The selected frames keep their original
+frame rate and the output starts at zero. Progress and the input panel
+in `--compare` cover the same excerpt. Generated filenames include
+the requested time range.
+
+Audio follows the selected video frames. In `--audio auto` mode, tracks
+cut by a boundary are encoded as AAC. Use `--audio drop` for a silent
+clip. Explicit `--audio copy` requires complete, MP4-compatible tracks
+within the selected interval.
+
 ### Video runtime configuration
 
 Rendering requires a prepared Linux GPU runtime with Docker, the NVIDIA

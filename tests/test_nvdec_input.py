@@ -253,3 +253,122 @@ def test_h264_nvdec_retains_color_requirements():
     del info["color_space"]
     with pytest.raises(ValueError, match="H.264 NVDEC needs color_space"):
         media.validate_source(info, "nvdec")
+
+
+@pytest.mark.parametrize("decoder", ["cpu", "nvdec"])
+@pytest.mark.parametrize(
+    "codec,encoder", [("h264", "libx264"), ("av1", "libaom-av1")]
+)
+def test_trimmed_reader_matches_full_decode_at_nonkeyframe(
+    tmp_path, monkeypatch, request, decoder, codec, encoder
+):
+    # A delayed first video frame, NTSC rate and millisecond container clock
+    # ensure the requested ordinal cannot be treated as an absolute timestamp.
+    import json
+
+    from sneeze.tpn.video_upscale.time_seek import frame_seek
+
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    from sneeze.tpn.video_upscale import worker_io
+
+    if decoder == "nvdec":
+        request.getfixturevalue("codec_gpu")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("Requires FFmpeg and ffprobe")
+    if encoder.encode() not in subprocess.check_output(
+        ["ffmpeg", "-encoders"]
+    ):
+        pytest.skip(f"Creating this fixture requires {encoder}")
+    source = tmp_path / "input.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=256x144:rate=30000/1001",
+            "-vf",
+            "noise=alls=10:allf=t:all_seed=1",
+            "-frames:v",
+            "72",
+            "-threads",
+            "2",
+            "-c:v",
+            encoder,
+            "-g",
+            "11",
+            *(["-bf", "3"] if codec == "h264" else ["-cpu-used", "8"]),
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-chroma_sample_location",
+            "left",
+            "-output_ts_offset",
+            "2.7",
+            source,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    info = media.video(media.streams(source))
+    packets = json.loads(
+        subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_packets",
+                "-show_entries",
+                "packet=pts,flags",
+                "-of",
+                "json",
+                source,
+            ]
+        )
+    )["packets"]
+    packets.sort(key=lambda p: p["pts"])
+    start = 57
+    stop = 64
+    assert packets[0]["pts"] > 0
+    assert "K" not in packets[start]["flags"]
+    assert info["time_base"] == "1/1000"
+    first_pts = packets[start]["pts"]
+    assert "-ss" in frame_seek(start, first_pts, info["time_base"])[0]
+    monkeypatch.setenv("JOB_INPUT_CODEC", codec)
+    monkeypatch.setenv("JOB_INPUT_PIX_FMT", "yuv420p")
+    monkeypatch.setenv("JOB_INPUT_COLOR_RANGE", "tv")
+    monkeypatch.setenv("JOB_RATE", "30000/1001")
+    monkeypatch.setenv("JOB_WIDTH", "256")
+    monkeypatch.setenv("JOB_HEIGHT", "144")
+    monkeypatch.setenv("JOB_FFMPEG_INPUT", "1" if codec == "av1" else "0")
+    monkeypatch.delenv("JOB_FIRST_FRAME", raising=False)
+    with worker_io.open_reader(source, decoder, 72) as full:
+        expected = []
+        for idx in range(72):
+            ok, bgr = full.read()
+            assert ok
+            if start <= idx < stop:
+                expected.append(bgr.copy())
+        assert full.read() == (False, None)
+    monkeypatch.setenv("JOB_FIRST_FRAME", str(start))
+    monkeypatch.setenv("JOB_FIRST_PTS", str(first_pts))
+    monkeypatch.setenv("JOB_TIME_BASE", info["time_base"])
+    with worker_io.open_reader(source, decoder, stop - start) as trimmed:
+        for reference in expected:
+            ok, frame = trimmed.read()
+            assert ok
+            np.testing.assert_array_equal(frame, reference)
+        assert trimmed.read() == (False, None)

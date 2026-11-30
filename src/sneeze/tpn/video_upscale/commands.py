@@ -52,6 +52,25 @@ class UpscaleVideo(InvariantAwareCommand):
         _help = "Write all outputs here. Defaults to each input's directory."
         _mandatory = False
 
+    class StartTimeArg(StringInvariant):
+        _arg = "--start"
+        _metavar = "TIME"
+        _help = (
+            "Start at the first frame at or after TIME (default 0). "
+            "Use seconds, M:SS or H:MM:SS, optionally with fractional "
+            "seconds, e.g. 90.5, 1:30.5 or 0:01:30.5."
+        )
+        _mandatory = False
+
+    class EndTimeArg(StringInvariant):
+        _arg = "--end"
+        _metavar = "TIME"
+        _help = (
+            "Stop before TIME, measured from the start of the source video "
+            "(default end of video). Accepts the same formats as --start."
+        )
+        _mandatory = False
+
     class ScaleArg(StringInvariant):
         _arg = "--scale"
         _metavar = "FACTOR"

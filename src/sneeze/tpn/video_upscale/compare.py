@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build a labeled side-by-side viewing copy with CPU FFmpeg."""
 
-import json
 import os
 import subprocess
 import sys
@@ -10,6 +9,13 @@ import tempfile
 import uuid
 from fractions import Fraction
 from pathlib import Path
+
+if __package__:
+    from .media import clip_frames, streams, video
+    from .time_seek import frame_seek
+else:
+    from media import clip_frames, streams, video
+    from time_seek import frame_seek
 
 LABELS = {
     "turbo": "FlashVSR+ Turbo",
@@ -20,7 +26,13 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
 def render_preview(
-    source: Path, renders: list[tuple[str, Path]], staged: Path, report
+    source: Path,
+    renders: list[tuple[str, Path]],
+    staged: Path,
+    report,
+    *,
+    start=None,
+    end=None,
 ):
     from .runner import DOCKER, IMAGE, monitor, mount
 
@@ -47,7 +59,10 @@ def render_preview(
         "--user",
         f"{os.getuid()}:{os.getgid()}",
     ]
-    cmd += mount(Path(__file__).resolve(), "/preview.py")
+    cmd += mount(Path(__file__).resolve().parent, "/worker")
+    for option, value in (("VSR_START", start), ("VSR_END", end)):
+        if value is not None:
+            cmd += ["-e", f"{option}={value}"]
     for i, path in enumerate(paths):
         cmd += mount(path.resolve(strict=True), f"/input/{i}")
     report("Rendering the labeled side-by-side comparison…")
@@ -58,27 +73,11 @@ def render_preview(
             "python3",
             IMAGE,
             "-u",
-            "/preview.py",
+            "/worker/compare.py",
             *models,
         ]
         monitor(cmd, name, report, False)
         os.link(Path(work) / "preview.mp4", staged)
-
-
-def streams(path):
-    return json.loads(
-        subprocess.check_output(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_streams",
-                "-of",
-                "json",
-                path,
-            ]
-        )
-    )["streams"]
 
 
 def audio(tracks):
@@ -89,15 +88,26 @@ def audio(tracks):
     ]
 
 
-def video(tracks):
-    return next(t for t in tracks if t["codec_type"] == "video")
-
-
-def encode(models):
-    tracks = streams("/input/1")
+def encode(
+    models, input_dir=Path("/input"), destination=Path("/output/preview.mp4")
+):
+    tracks = streams(input_dir / "1")
     ref = video(tracks)
     rate = Fraction(ref["avg_frame_rate"])
     frames = int(ref["nb_frames"])
+    seek_options, source_filters = [], []
+    start, end = os.getenv("VSR_START"), os.getenv("VSR_END")
+    trim = start is not None or end is not None
+    if trim:
+        source = input_dir / "0"
+        src = video(streams(source))
+        first, stop, ticks = clip_frames(source, src, rate, start, end)
+        if stop - first != frames:
+            raise ValueError("Comparison source range differs from render")
+        seek_options, source_filters = frame_seek(
+            first, ticks, src["time_base"]
+        )
+        source_filters.append(f"trim=end_frame={frames}")
     # Fit the render into 960 x 960. Allow room for the label on narrow
     # portrait footage, without stretching either dimension.
     width, height = ref["width"], ref["height"]
@@ -122,11 +132,19 @@ def encode(models):
     ]
     filters = []
     for i, label in enumerate(labels):
-        cmd.extend(["-threads", "3", "-i", f"/input/{i}"])
+        if i == 0:
+            cmd.extend(seek_options)
+        cmd.extend(["-threads", "3", "-i", input_dir / str(i)])
         # All frames were verified on the same CFR grid before rendering.
         # Index by frame to align clocks with different container time bases.
+        prefix = (
+            ",".join(source_filters) + ","
+            if i == 0 and source_filters
+            else ""
+        )
         filters.append(
-            f"[{i}:v:0]settb={rate.denominator}/{rate.numerator},setpts=N,"
+            f"[{i}:v:0]{prefix}"
+            f"settb={rate.denominator}/{rate.numerator},setpts=N,"
             f"scale={width}:{height}:flags=lanczos:out_color_matrix=bt709:"
             "out_range=tv,format=yuv420p,setsar=1,"
             f"pad={panel_width}:{height + header}:(ow-iw)/2:{header},"
@@ -144,7 +162,6 @@ def encode(models):
         inputs = "".join(f"[p{i}]" for i in range(count))
         filters.append(f"{inputs}hstack=inputs={count}:shortest=1[v]")
         columns, rows = count, 1
-    destination = "/output/preview.mp4"
     cmd += [
         "-filter_complex",
         ";".join(filters),
@@ -176,8 +193,10 @@ def encode(models):
         "copy",
         "-movflags",
         "+faststart",
-        destination,
     ]
+    if trim:
+        cmd += ["-movie_timescale", "1000000"]
+    cmd.append(destination)
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
         for line in process.stdout:
             if line.startswith("frame="):

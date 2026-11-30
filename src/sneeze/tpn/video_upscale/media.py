@@ -7,14 +7,17 @@ import os
 import subprocess
 import sys
 from fractions import Fraction
+from math import ceil
 from pathlib import Path
 
 if __package__:
     from .encoder_geometry import resolve_encoder
     from .sizing import resolve_target
+    from .time_range import frame_bounds
 else:
     from encoder_geometry import resolve_encoder
     from sizing import resolve_target
+    from time_range import frame_bounds
 
 SCRIPTS = Path(__file__).resolve().parent
 WORK = Path("/output")
@@ -49,7 +52,7 @@ def video(track_list):
     raise ValueError("File contains no video stream")
 
 
-def timestamps(path, info, rate):
+def presentation_timestamps(path, info, rate):
     # MKV and other containers can quantize CFR timestamps to a coarser clock.
     scale = Fraction(info["time_base"])
     raw = subprocess.check_output(
@@ -84,7 +87,18 @@ def timestamps(path, info, rate):
             raise ValueError(
                 f"{path}: variable or discontinuous frame times at {rate} fps"
             )
-    return len(pts), pts[0] * scale
+    return pts
+
+
+def timestamps(path, info, rate):
+    pts = presentation_timestamps(path, info, rate)
+    return len(pts), pts[0] * Fraction(info["time_base"])
+
+
+def clip_frames(path, info, rate, start, end):
+    pts = presentation_timestamps(path, info, rate)
+    first, stop = frame_bounds(len(pts), rate, start, end)
+    return first, stop, pts[first]
 
 
 def pixel_aspect_ratio(video_info):
@@ -170,14 +184,101 @@ def validate_source(v, decoder):
             )
 
 
-def audio_plan(source, audio, mode):
+def audio_seek(start):
+    # Absolute input-side seek with a second of decoder preroll.
+    if start <= 1:
+        return []
+    return [
+        "-seek_timestamp",
+        "1",
+        "-ss",
+        f"{float(start - 1):.9f}",
+        "-noaccurate_seek",
+    ]
+
+
+def audio_bounds(source, track, clip_start, clip_end):
+    clock = Fraction(track["time_base"])
+    first = track.get("start_pts")
+    if first is not None:
+        first *= clock
+        if first >= clip_end:
+            return None, None
+        if "duration_ts" in track:
+            return first, first + track["duration_ts"] * clock
+    # Matroska can omit track duration and round packet PTS to milliseconds.
+    # Ask the same decoder clock as the mux for exact PCM frame times. One
+    # extra second distinguishes a cut track from a fully retained track.
+    rate = int(track["sample_rate"])
+    origin = ceil(clip_start * rate)
+    stop = ceil((clip_end + 1) * rate)
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-nostdin",
+        "-copyts",
+        *(audio_seek(clip_start) if first is not None else []),
+        "-i",
+        source,
+        "-map",
+        f"0:{track['index']}",
+        "-af",
+        f"atrim=end_pts={stop},asetpts=PTS-({origin})",
+        "-avoid_negative_ts",
+        "disabled",
+        "-c:a",
+        "pcm_s16le",
+        "-f",
+        "framecrc",
+        "-",
+    ]
+    last = None
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as proc:
+        for line in proc.stdout:
+            if line.startswith("#"):
+                continue
+            _, _, pts, samples, *_ = line.split(",")
+            pts = Fraction(int(pts) + origin, rate)
+            end = pts + Fraction(int(samples), rate)
+            first = pts if first is None else min(pts, first)
+            last = end if last is None else max(end, last)
+        if proc.wait():
+            raise ValueError(f"Could not read audio stream {track['index']}")
+    return (first, last) if last is not None else (None, None)
+
+
+def clipped_audio_tracks(source, audio, start, duration, mode="auto"):
+    if mode == "drop":
+        return []
+    selected = []
+    end = start + duration
+    for track in audio:
+        first, last = audio_bounds(source, track, start, end)
+        if first is None:
+            continue
+        left, right = max(start, first), min(end, last)
+        rate = int(track["sample_rate"])
+        if ceil((left - first) * rate) >= ceil((right - first) * rate):
+            continue
+        complete = start <= first and last <= end
+        if not complete and mode == "copy":
+            raise ValueError(
+                f"--audio copy cannot cut audio stream {track['index']} "
+                "at arbitrary samples. Use --audio auto, aac or drop."
+            )
+        selected.append(dict(track, clip_complete=complete, clip_end=last))
+    return selected
+
+
+def audio_plan(source, audio, mode, *, trim=False):
     if mode not in ("auto", "copy", "aac", "drop"):
         raise ValueError("Choose audio mode auto, copy, aac or drop")
     if mode == "drop":
         return []
     codecs = []
     for track in audio:
-        if mode == "aac":
+        if mode == "aac" or (trim and not track["clip_complete"]):
             codecs.append("aac")
             continue
         # Ask this FFmpeg build whether MP4 can carry the actual input codec.
@@ -223,7 +324,9 @@ def audio_plan(source, audio, mode):
     return codecs
 
 
-def finalize_audio(silent, source, dest, audio, codecs, start, duration):
+def finalize_audio(
+    silent, source, dest, audio, codecs, start, duration, *, trim=False
+):
     if not codecs:
         silent.rename(dest)
         return
@@ -238,14 +341,23 @@ def finalize_audio(silent, source, dest, audio, codecs, start, duration):
         "-copyts",
         "-i",
         silent,
-        "-itsoffset",
-        f"{-float(start):.9f}",
-        "-i",
-        source,
-        "-map",
-        "0:v:0",
-        "-map",
-        "1:a",
+    ]
+    # Compressed packet timestamps move on the input stream's time base.
+    # Decoded tracks instead shift on their exact sample clock. Mixed
+    # copy/AAC crops need both clocks from the same input.
+    sources = {}
+    for codec in dict.fromkeys(codecs) if trim else ("copy",):
+        if trim:
+            cmd.extend(audio_seek(start))
+        if codec == "copy":
+            cmd.extend(["-itsoffset", f"{-float(start):.9f}"])
+        cmd.extend(["-i", source])
+        sources[codec] = len(sources) + 1
+    cmd.extend(["-map", "0:v:0"])
+    for track, codec in zip(audio, codecs, strict=True):
+        index = sources[codec if trim else "copy"]
+        cmd.extend(["-map", f"{index}:{track['index']}"])
+    cmd += [
         "-c:v",
         "copy",
         "-t",
@@ -253,18 +365,44 @@ def finalize_audio(silent, source, dest, audio, codecs, start, duration):
         "-movflags",
         "+faststart",
     ]
+    if trim:
+        # MP4 defaults to 1 ms edits, rounding away very short audio tails.
+        cmd.extend(["-movie_timescale", "1000000"])
     for i, codec in enumerate(codecs):
         cmd.extend([f"-c:a:{i}", codec])
+        if trim and codec == "copy":
+            # Some MP4 demuxers omit the last packet's duration on delayed
+            # tracks. Keep the original track end across a lossless remux.
+            end = float(audio[i]["clip_end"] - start)
+            packet_length = (
+                "if(gt(DURATION\\,0)\\,DURATION\\,"
+                f"if(gt(NEXT_PTS\\,PTS)\\,NEXT_PTS-PTS\\,{end:.9f}/TB-PTS))"
+            )
+            cmd.extend([f"-bsf:a:{i}", f"setts=duration={packet_length}"])
         if codec == "aac":
             cmd.extend([f"-b:a:{i}", "192k"])
             track = audio[i]
             # AAC decoding can yield padded samples after the last edit.
             # Bound the filter by the track's end on the new video clock.
-            end = duration
-            if "start_pts" in track and "duration_ts" in track:
-                last = track["start_pts"] + track["duration_ts"]
-                end = min(end, last * Fraction(track["time_base"]) - start)
-            cmd.extend([f"-filter:a:{i}", f"atrim=end={float(end):.9f}"])
+            if trim:
+                rate = int(track["sample_rate"])
+                left = ceil(start * rate)
+                right = ceil(min(start + duration, track["clip_end"]) * rate)
+                # Starting the AAC encoder at zero lets MP4 discard encoder
+                # priming even when the first retained sample is delayed.
+                filters = (
+                    f"atrim=start_pts={left}:end_pts={right},"
+                    f"asetpts=PTS-({left}),aresample=first_pts=0"
+                )
+            else:
+                end = duration
+                if "start_pts" in track and "duration_ts" in track:
+                    last = track["start_pts"] + track["duration_ts"]
+                    end = min(
+                        end, last * Fraction(track["time_base"]) - start
+                    )
+                filters = f"atrim=end={float(end):.9f}"
+            cmd.extend([f"-filter:a:{i}", filters])
     subprocess.run(
         [*cmd, dest], check=True, stderr=subprocess.PIPE, text=True
     )
@@ -273,6 +411,8 @@ def finalize_audio(silent, source, dest, audio, codecs, start, duration):
 def main(model, source):
     tracks = streams(source)
     v = video(tracks)
+    start, end = os.getenv("VSR_START"), os.getenv("VSR_END")
+    trim = start is not None or end is not None
     decoder = os.environ.get("VSR_DECODER", "cpu")
     validate_source(v, decoder)
     width, height = display_geometry(v)
@@ -297,7 +437,23 @@ def main(model, source):
     rate = Fraction(v["r_frame_rate"] if raw_rate == "0/0" else raw_rate)
     if rate <= 0:
         raise ValueError("Video must have a positive, constant frame rate")
-    count, first_pts = timestamps(source, v, rate)
+    clip_env = {}
+    if trim:
+        first, stop, ticks = clip_frames(source, v, rate, start, end)
+        count = stop - first
+        first_pts = ticks * Fraction(v["time_base"])
+        clip_env = {
+            "JOB_FIRST_FRAME": str(first),
+            "JOB_FIRST_PTS": str(ticks),
+            "JOB_TIME_BASE": v["time_base"],
+        }
+        print(
+            f"Input clip: source frames {first + 1}–{stop} "
+            f"({count} frames, {float(count / rate):.3f} s)",
+            flush=True,
+        )
+    else:
+        count, first_pts = timestamps(source, v, rate)
     print(
         f"Input {v['codec_name']} {v['width']}x{v['height']} stored "
         f"(SAR {v.get('sample_aspect_ratio') or 'unspecified'}), "
@@ -306,7 +462,12 @@ def main(model, source):
         flush=True,
     )
     audio = [t for t in tracks if t["codec_type"] == "audio"]
-    codecs = audio_plan(source, audio, os.environ.get("VSR_AUDIO", "auto"))
+    audio_mode = os.environ.get("VSR_AUDIO", "auto")
+    if trim and audio_mode != "drop":
+        audio = clipped_audio_tracks(
+            source, audio, first_pts, count / rate, mode=audio_mode
+        )
+    codecs = audio_plan(source, audio, audio_mode, trim=trim)
     env = dict(
         os.environ,
         VSR_ENCODER=resolve_encoder(
@@ -326,6 +487,7 @@ def main(model, source):
         JOB_INPUT_PIX_FMT=v.get("pix_fmt", ""),
         JOB_INPUT_COLOR_RANGE=v.get("color_range", ""),
         JOB_FFMPEG_INPUT="1" if ffmpeg_input else "0",
+        **clip_env,
     )
     silent = WORK / "video.mp4"
     dest = WORK / "verified.mp4"
@@ -340,7 +502,14 @@ def main(model, source):
         flush=True,
     )
     finalize_audio(
-        silent, source, dest, audio, codecs, first_pts, count / rate
+        silent,
+        source,
+        dest,
+        audio,
+        codecs,
+        first_pts,
+        count / rate,
+        trim=trim,
     )
     out = streams(dest)
     w = video(out)

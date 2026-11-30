@@ -27,6 +27,36 @@ def ffmpeg():
     return run
 
 
+def test_native_reader_recovers_when_seek_lands_on_an_earlier_frame():
+    cv2 = pytest.importorskip("cv2")
+    from sneeze.tpn.video_upscale.worker_io import seek_opencv
+
+    class KeyframeOnlyCapture:
+        position = -1
+
+        def grab(self):
+            self.position += 1
+            return True
+
+        def get(self, prop):
+            assert prop == cv2.CAP_PROP_POS_MSEC
+            return 4000 + self.position * 40
+
+        def set(self, prop, frame):
+            assert prop == cv2.CAP_PROP_POS_FRAMES and frame == 26
+            self.position = 19
+            return True
+
+        def open(self, source):
+            assert source == "input.mp4"
+            self.position = -1
+            return True
+
+    reader = KeyframeOnlyCapture()
+    seek_opencv(reader, "input.mp4", 27, Fraction(25))
+    assert reader.grab() and reader.position == 27
+
+
 def test_reader_corrects_sar_and_rotation_and_keeps_frame_order(
     ffmpeg, tmp_path
 ):

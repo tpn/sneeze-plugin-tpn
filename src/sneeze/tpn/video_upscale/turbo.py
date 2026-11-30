@@ -82,12 +82,13 @@ def install_io(canvas, rate, frames, decoder, encoder, lookahead):
         return canvas.prepare(frames, resize_full)
 
     preprocessing.pil_center_crop_resize = pad_resize
+    trimmed = "JOB_FIRST_FRAME" in os.environ
     av1_nvdec = decoder == "nvdec" and os.getenv("JOB_INPUT_CODEC") == "av1"
-    if decoder == "nvdec" and not av1_nvdec:
+    if decoder == "nvdec" and not (av1_nvdec or trimmed):
         import decode_rtx
 
         decode_rtx.install()
-    elif av1_nvdec or os.getenv("JOB_FFMPEG_INPUT") == "1":
+    elif trimmed or av1_nvdec or os.getenv("JOB_FFMPEG_INPUT") == "1":
         from worker_io import open_reader
 
         upstream_chunks = pipeline.iter_lq_video
