@@ -101,6 +101,16 @@ class UpscaleVideo(InvariantAwareCommand):
         _mandatory = False
         _default = None
 
+    class LiveArg(BoolInvariant):
+        _arg = "--live"
+        _help = (
+            "Watch Turbo's full-resolution output as it renders. Open the "
+            "printed MP4 path after the first video fragment. Audio is "
+            "added when the render finishes."
+        )
+        _mandatory = False
+        _default = None
+
     class EncoderArg(StringInvariant):
         _arg = "--encoder"
         _metavar = "MODE"

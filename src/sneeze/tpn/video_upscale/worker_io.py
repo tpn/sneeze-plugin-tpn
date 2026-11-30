@@ -213,62 +213,108 @@ def open_reader(source, decoder, frame_count):
         reader.release()
 
 
+class FFmpegEncoder:
+    """Pipe RGB frames to a single lossless H.264 encoder."""
+
+    def __init__(self, output, encoder, width, height, rate, *, live=False):
+        env = None
+        if encoder == "nvenc":
+            from encode_rtx import RTX_UUID
+
+            env = {**os.environ, "CUDA_VISIBLE_DEVICES": RTX_UUID}
+            options = [
+                "-c:v",
+                "h264_nvenc",
+                "-gpu",
+                "0",
+                "-preset",
+                "p1",
+                "-tune",
+                "lossless",
+                "-rc",
+                "constqp",
+                "-delay",
+                "0",
+            ]
+        else:
+            options = ["-c:v", "libx264", "-preset", "veryfast"]
+            if live:
+                options += ["-tune", "zerolatency"]
+        mux = ["-movflags", "+faststart"]
+        if live:
+            # Emit independently playable fragments at most 16 frames apart.
+            gop = max(1, min(16, round(Fraction(rate) / 2)))
+            mux = [
+                "-g",
+                str(gop),
+                "-bf",
+                "0",
+                "-movflags",
+                "+empty_moov+default_base_moof+frag_keyframe",
+                "-flush_packets",
+                "1",
+            ]
+        command = [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y" if live else "-n",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{width}x{height}",
+            "-r",
+            str(rate),
+            "-i",
+            "pipe:0",
+            "-vf",
+            "scale=out_color_matrix=bt709:out_range=tv",
+            *options,
+            "-threads",
+            "8",
+            "-qp",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            *mux,
+            str(output),
+        ]
+        self.process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, env=env
+        )
+
+    def append_data(self, rgb):
+        self.process.stdin.write(memoryview(rgb).cast("B"))
+
+    def close(self):
+        try:
+            self.process.stdin.close()
+        finally:
+            status = self.process.wait()
+        if status:
+            raise RuntimeError(f"FFmpeg encoder exited with {status}")
+
+
 @contextmanager
 def open_encoder(output, encoder, width, height, rate):
     if encoder == "nvenc":
         from encode_rtx import RtxEncoder
 
         writer = RtxEncoder(output, rate)
-        try:
-            yield writer.append_data
-        finally:
-            writer.close()
-        return
-
-    command = [
-        "ffmpeg",
-        "-nostdin",
-        "-v",
-        "error",
-        "-n",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "-s",
-        f"{width}x{height}",
-        "-r",
-        rate,
-        "-i",
-        "pipe:0",
-        "-vf",
-        "scale=out_color_matrix=bt709:out_range=tv",
-        "-c:v",
-        "libx264",
-        "-threads",
-        "8",
-        "-preset",
-        "veryfast",
-        "-qp",
-        "0",
-        "-pix_fmt",
-        "yuv420p",
-        "-color_range",
-        "tv",
-        "-colorspace",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-color_primaries",
-        "bt709",
-        "-movflags",
-        "+faststart",
-        str(output),
-    ]
-    with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
-        yield lambda rgb: process.stdin.write(memoryview(rgb).cast("B"))
-        process.stdin.close()
-        if process.wait():
-            raise RuntimeError(
-                f"FFmpeg encoder exited with {process.returncode}"
-            )
+    else:
+        writer = FFmpegEncoder(output, encoder, width, height, rate)
+    try:
+        yield writer.append_data
+    finally:
+        writer.close()

@@ -327,9 +327,14 @@ def audio_plan(source, audio, mode, *, trim=False):
 def finalize_audio(
     silent, source, dest, audio, codecs, start, duration, *, trim=False
 ):
+    # Live video is fragmented. Give the finished MP4 a normal seek index
+    # even when it has no audio. Both mux paths copy the encoded video.
     if not codecs:
-        silent.rename(dest)
-        return
+        if os.getenv("VSR_LIVE") != "1":
+            silent.rename(dest)
+            return
+        # --audio drop can leave source tracks in the input metadata.
+        audio = []
     # Normalize the audio timeline to the first displayed input video frame.
     # Keep short audio short; -t limits tracks extending beyond the video.
     cmd = [
@@ -346,7 +351,7 @@ def finalize_audio(
     # Decoded tracks instead shift on their exact sample clock. Mixed
     # copy/AAC crops need both clocks from the same input.
     sources = {}
-    for codec in dict.fromkeys(codecs) if trim else ("copy",):
+    for codec in dict.fromkeys(c if trim else "copy" for c in codecs):
         if trim:
             cmd.extend(audio_seek(start))
         if codec == "copy":

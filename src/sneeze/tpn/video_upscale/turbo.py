@@ -119,7 +119,21 @@ def install_io(canvas, rate, frames, decoder, encoder, lookahead):
             )
 
         pipeline.iter_lq_video = read_ahead
-    if encoder == "cpu":
+    live = os.getenv("VSR_LIVE") == "1"
+    if live:
+        from worker_io import FFmpegEncoder
+
+        def live_writer(path, **kwargs):
+            # The host already linked live.mp4 to the public output. Give
+            # Turbo its expected temporary path without copying encoded data.
+            path = Path(path)
+            os.link(path.with_name("live.mp4"), path)
+            return FFmpegEncoder(
+                path, encoder, canvas.width, canvas.height, rate, live=True
+            )
+
+        video_output.imageio.get_writer = live_writer
+    elif encoder == "cpu":
         install_cpu_encoder(rate)
     else:
         import encode_rtx
@@ -129,7 +143,7 @@ def install_io(canvas, rate, frames, decoder, encoder, lookahead):
     append = IncrementalVideoWriter.append
 
     def crop_and_encode(writer, video, **kwargs):
-        if encoder == "nvenc" and writer.frame_count == 0:
+        if encoder == "nvenc" and not live and writer.frame_count == 0:
             # Give FFmpeg the exact CFR fraction, including NTSC rates.
             writer.writer.fps = rate
         rows, columns = canvas.content

@@ -66,7 +66,7 @@ from 0 to 1. `--ltx-chunk` controls the number of frames per outer chunk
 Jobs run sequentially. The command reports model progress and end-to-end
 fps on stderr and prints completed output paths on stdout. Use `-q` for
 paths alone or `-v` for full worker logs. Audio defaults to stream copy
-with AAC fallback. Outputs are staged and verified before publication.
+with AAC fallback. By default, Sneeze publishes each MP4 after verification.
 See `sne uv --help` for codec, audio and model-specific options.
 
 Press Ctrl-C to cancel the command and its queued jobs. During a render
@@ -112,6 +112,31 @@ Audio follows the selected video frames. In `--audio auto` mode, tracks
 cut by a boundary are encoded as AAC. Use `--audio drop` for a silent
 clip. Explicit `--audio copy` requires complete, MP4-compatible tracks
 within the selected interval.
+
+### Watch Turbo while it renders
+
+Use `--live` to open the full-resolution Turbo video while inference is
+still running. Start the render in one terminal.
+
+```sh
+sne uv --live -o enhanced.mp4 input.mp4
+```
+
+In a second terminal on the viewing machine, open the path Sneeze prints.
+
+```sh
+ffplay -follow 1 -seekable 0 -flags low_delay -sync video enhanced.mp4
+```
+
+Playback starts once the encoder has written a fragment. FFplay waits
+for more frames if playback catches up. Press `q` to leave the player.
+The growing video is silent. Reopen the finished MP4 for normal seeking
+and the selected audio tracks.
+
+Turbo encodes each frame once and writes short fragments from its existing
+background writer. When `--force` replaces an existing video, Sneeze prints
+a separate live path and replaces the original after verification. With
+`-m both` or `-m all`, `--live` applies to the Turbo pass.
 
 ### Video runtime configuration
 

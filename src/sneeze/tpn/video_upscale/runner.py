@@ -8,6 +8,7 @@ import io
 import os
 import re
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -112,6 +113,8 @@ def settings(model, opts):
         result["decoder"] = "cpu"
     shared_depth = number(opts, "lookahead", None, 0, 4)
     if turbo:
+        if opts.get("live"):
+            result["live"] = "1"
         input_mode = choice(
             opts, "turbo_input", "prefetch", ("prefetch", "serial")
         )
@@ -228,6 +231,8 @@ def plan(args, opts):
     }
     selected = choice(opts, "model", "turbo", (*groups["all"], *groups))
     models = groups.get(selected, (selected,))
+    if opts.get("live") and "turbo" not in models:
+        raise ValueError("--live requires Turbo among the selected models")
     size_settings, size_label = requested_size(opts)
     times = time_settings(opts.get("start_time"), opts.get("end_time"))
     time_suffix = ""
@@ -698,19 +703,65 @@ def gpu_lock(report):
         yield
 
 
+def same_entry(path, expected):
+    try:
+        return os.path.samestat(path.lstat(), expected)
+    except FileNotFoundError:
+        return False
+
+
 @contextmanager
-def staged_output(destination, force):
+def staged_output(destination, force, live_report=None):
     check_destination(destination, force)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        prefix=".sne-upscale-", dir=destination.parent
-    ) as stage:
+    with (
+        tempfile.TemporaryDirectory(
+            prefix=".sne-upscale-", dir=destination.parent
+        ) as stage,
+        ExitStack() as resources,
+    ):
         candidate = Path(stage) / "verified.mp4"
-        yield candidate
-        if force:
+        if live_report is None:
+            yield candidate
+            if force:
+                os.replace(candidate, destination)
+            else:
+                os.link(candidate, destination)
+            return
+
+        # Give the encoder and the player two names for the same inode.
+        # A player which already has it open can read the last fragment
+        # even after the verified file with audio takes its place.
+        growing = Path(stage) / "live.mp4"
+        growing.touch(mode=0o600, exist_ok=False)
+        live_stat = growing.stat()
+        public = destination
+        expected = live_stat
+        if force and os.path.lexists(destination):
+            # Keep the old inode alive so that unlinking and recreating the
+            # destination during the render cannot recycle its identity.
+            original = os.open(destination, os.O_PATH | os.O_NOFOLLOW)
+            resources.callback(os.close, original)
+            expected = os.fstat(original)
+            if not stat.S_ISREG(expected.st_mode):
+                raise ValueError(
+                    f"Output must be a regular file: {destination}"
+                )
+            public = destination.with_name(
+                f"{destination.stem}.live-{uuid.uuid4().hex}.mp4"
+            )
+        try:
+            os.link(growing, public)
+            live_report(f"Live playback after the first fragment: {public}")
+            yield candidate
+            if not same_entry(destination, expected):
+                raise ValueError(
+                    f"Output changed during render: {destination}"
+                )
             os.replace(candidate, destination)
-        else:
-            os.link(candidate, destination)
+        finally:
+            if same_entry(public, live_stat):
+                public.unlink()
 
 
 def describe(job, index, count):
@@ -764,7 +815,10 @@ def execute(args, opts, stdout, stderr):
             for index, job in group:
                 report(describe(job, index, len(jobs)))
                 start = time.monotonic()
-                with staged_output(job.output, force) as candidate:
+                live_report = report if "live" in job.settings else None
+                with staged_output(
+                    job.output, force, live_report
+                ) as candidate:
                     name = f"sne-video-{uuid.uuid4().hex}"
                     command = container_command(job, candidate.parent, name)
                     report("Starting the container and checking the input…")
