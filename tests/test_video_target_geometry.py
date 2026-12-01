@@ -48,8 +48,16 @@ def test_target_rejected_before_timestamp_scan(monkeypatch):
         media.main("seedvr2", Path("source.mp4"))
 
 
+@pytest.mark.parametrize(
+    ("delivery", "name", "tag"),
+    [
+        ("hevc", "hevc", "hvc1"),
+        ("av1", "av1", "av01"),
+        (None, "h264", "avc1"),
+    ],
+)
 def test_rotated_anamorphic_target_reaches_encoder_worker_and_verifier(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, delivery, name, tag
 ):
     source = tmp_path / "source.mp4"
     src = dict(
@@ -64,6 +72,8 @@ def test_rotated_anamorphic_target_reaches_encoder_worker_and_verifier(
     out = dict(
         media.OUTPUT_FORMAT,
         codec_type="video",
+        codec_name=name,
+        codec_tag_string=tag,
         width=270,
         height=480,
         avg_frame_rate="24/1",
@@ -74,6 +84,10 @@ def test_rotated_anamorphic_target_reaches_encoder_worker_and_verifier(
     )
     monkeypatch.setattr(media, "timestamps", lambda *args: (9, Fraction(0)))
     monkeypatch.delenv("VSR_SCALE", raising=False)
+    if delivery:
+        monkeypatch.setenv("VSR_CODEC", delivery)
+    else:
+        monkeypatch.delenv("VSR_CODEC", raising=False)
     monkeypatch.setenv("VSR_TARGET_SIZE", "autox480")
     monkeypatch.setenv("VSR_ENCODER", "nvenc")
     monkeypatch.setenv("VSR_ENCODER_REQUEST", "auto")
@@ -102,3 +116,6 @@ def test_rotated_anamorphic_target_reaches_encoder_worker_and_verifier(
     media.main("seedvr2", source)
     assert (tmp_path / "verified.mp4").exists()
     assert "270x480" in capsys.readouterr().out
+    out["codec_tag_string"] = "wrong"
+    with pytest.raises(ValueError, match=f"Expected {name}"):
+        media.main("seedvr2", source)

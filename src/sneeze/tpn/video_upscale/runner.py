@@ -107,8 +107,22 @@ def settings(model, opts):
             2**32 - 1 - (1_000_000 if model == "seedvr2" else 0),
         ),
     }
+    codec = choice(opts, "codec", "hevc", ("hevc", "av1", "lossless"))
+    result["codec"] = codec
     if result["encoder"] == "auto":
-        result["encoder"] = "nvenc" if turbo else "cpu"
+        result["encoder"] = "nvenc" if turbo or codec != "lossless" else "cpu"
+    if codec == "lossless":
+        if opts.get("qp") is not None or opts.get("preset") is not None:
+            raise ValueError("--qp and --preset apply only to HEVC and AV1")
+    else:
+        low, high = (1, 63) if codec == "av1" else (0, 51)
+        result["qp"] = number(opts, "qp", 20, low, high)
+        if result["encoder"] == "nvenc":
+            result["preset"] = choice(
+                opts, "preset", "p6", tuple(f"p{n}" for n in range(1, 8))
+            )
+        elif opts.get("preset") is not None:
+            raise ValueError("--preset requires --encoder auto or nvenc")
     if result["decoder"] == "auto":
         result["decoder"] = "cpu"
     shared_depth = number(opts, "lookahead", None, 0, 4)
@@ -157,9 +171,8 @@ def settings(model, opts):
             seed_batch=batch, seed_chunk=chunk, seed_overlap=overlap
         )
     elif model == "ltx":
-        for key in ("encoder", "decoder"):
-            if result[key] != "cpu":
-                raise ValueError(f"LTX requires --{key} auto or cpu")
+        if result["decoder"] != "cpu":
+            raise ValueError("LTX requires --decoder auto or cpu")
         prompt = opts.get("ltx_prompt")
         if prompt is not None and not prompt.strip():
             raise ValueError("--ltx-prompt requires nonempty text")
@@ -185,6 +198,21 @@ def settings(model, opts):
             ltx_chunk=chunk,
         )
     return result
+
+
+def codec_suffix(settings):
+    codec = settings["codec"]
+    if codec == "lossless":
+        return "-lossless"
+    qp, preset = settings["qp"], settings.get("preset", "p6")
+    if codec == "hevc" and qp == 20 and preset == "p6":
+        return ""
+    suffix = f"-{codec}"
+    if qp != 20:
+        suffix += f"-qp{qp}"
+    if preset != "p6":
+        suffix += f"-{preset}"
+    return suffix
 
 
 def check_destination(path, force):
@@ -298,11 +326,13 @@ def plan(args, opts):
     jobs = []
     for source in sources:
         for model in models:
+            options = settings(model, opts) | size_settings | times
+            suffix = time_suffix + codec_suffix(options)
             dest = (
                 Path(output).expanduser()
                 if output
                 else (directory or source.parent)
-                / f"{source.stem}-{model}-{size_label}{time_suffix}.mp4"
+                / f"{source.stem}-{model}-{size_label}{suffix}.mp4"
             )
             # Resolve the directory only so a final symlink is visible.
             dest = dest.parent.resolve() / dest.name
@@ -312,14 +342,14 @@ def plan(args, opts):
                     model,
                     source,
                     dest,
-                    settings(model, opts) | size_settings | times,
+                    options,
                     encoder_request=opts.get("encoder") or "auto",
                 )
             )
         if opts.get("compare"):
             size_suffix = "" if size_label == "2x" else f"-{size_label}"
             preview = dest.with_name(
-                f"{source.stem}-{selected}{size_suffix}{time_suffix}-compare.mp4"
+                f"{source.stem}-{selected}{size_suffix}{suffix}-compare.mp4"
             )
             reserve(preview)
             jobs[-1].preview = preview
@@ -360,7 +390,8 @@ def container_command(job, stage, name):
     cache = base / "cache"
     if not cache.is_dir() or not (base / "models").is_dir():
         raise ValueError(f"Missing {job.model} model or cache at {base}")
-    imports = [asset("codecs", "codecs"), base, base / "fa4"]
+    codec_dir = asset("codecs", "codecs")
+    imports = [codec_dir, base, base / "fa4"]
     cwd = "/output"
     image = IMAGE
     if ltx:
@@ -370,6 +401,8 @@ def container_command(job, stage, name):
             base / "runtime",
             base / "comfy",
         ]
+        if job.settings["encoder"] == "nvenc":
+            imports.insert(0, codec_dir)
         cwd = str(base)
         image = LTX_IMAGE
     elif job.model == "turbo":
@@ -418,6 +451,8 @@ def container_command(job, stage, name):
     if ltx:
         assets = asset("ltx_assets", "ltx-assets")
         command += mount(base, base) + mount(assets, assets)
+        if rtx and codec_dir.is_dir() and codec_dir not in (base, assets):
+            command += mount(codec_dir, codec_dir)
     else:
         command += mount(root, root)
     command += mount(cache, cache, True)

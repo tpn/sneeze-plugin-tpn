@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Trent Nelson
-"""Video reader and lossless encoder for the container media workers."""
+"""Video reader and encoder for the container media workers."""
 
 import os
 import subprocess
@@ -11,8 +11,10 @@ import cv2
 import numpy as np
 
 if __package__:
+    from .delivery import encoder_filter, encoder_options
     from .time_seek import frame_seek
 else:
+    from delivery import encoder_filter, encoder_options
     from time_seek import frame_seek
 
 
@@ -214,41 +216,28 @@ def open_reader(source, decoder, frame_count):
 
 
 class FFmpegEncoder:
-    """Pipe RGB frames to a single lossless H.264 encoder."""
+    """Pipe restored RGB frames to a single encoder at the exact CFR rate."""
 
     def __init__(self, output, encoder, width, height, rate, *, live=False):
+        codec = os.getenv("VSR_CODEC", "lossless")
         env = None
         if encoder == "nvenc":
             from encode_rtx import RTX_UUID
 
             env = {**os.environ, "CUDA_VISIBLE_DEVICES": RTX_UUID}
-            options = [
-                "-c:v",
-                "h264_nvenc",
-                "-gpu",
-                "0",
-                "-preset",
-                "p1",
-                "-tune",
-                "lossless",
-                "-rc",
-                "constqp",
-                "-delay",
-                "0",
-            ]
-        else:
-            options = ["-c:v", "libx264", "-preset", "veryfast"]
-            if live:
-                options += ["-tune", "zerolatency"]
+        options = encoder_options(
+            encoder,
+            codec,
+            os.getenv("VSR_QP", "20"),
+            os.getenv("VSR_PRESET", "p6"),
+            rate,
+            live=live,
+            width=width,
+            height=height,
+        )
         mux = ["-movflags", "+faststart"]
         if live:
-            # Emit independently playable fragments at most 16 frames apart.
-            gop = max(1, min(16, round(Fraction(rate) / 2)))
             mux = [
-                "-g",
-                str(gop),
-                "-bf",
-                "0",
                 "-movflags",
                 "+empty_moov+default_base_moof+frag_keyframe",
                 "-flush_packets",
@@ -271,12 +260,10 @@ class FFmpegEncoder:
             "-i",
             "pipe:0",
             "-vf",
-            "scale=out_color_matrix=bt709:out_range=tv",
+            encoder_filter(encoder, codec, width, height),
             *options,
             "-threads",
             "8",
-            "-qp",
-            "0",
             "-pix_fmt",
             "yuv420p",
             "-color_range",
@@ -308,12 +295,7 @@ class FFmpegEncoder:
 
 @contextmanager
 def open_encoder(output, encoder, width, height, rate):
-    if encoder == "nvenc":
-        from encode_rtx import RtxEncoder
-
-        writer = RtxEncoder(output, rate)
-    else:
-        writer = FFmpegEncoder(output, encoder, width, height, rate)
+    writer = FFmpegEncoder(output, encoder, width, height, rate)
     try:
         yield writer.append_data
     finally:

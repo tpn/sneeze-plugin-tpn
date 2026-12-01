@@ -5,7 +5,9 @@ Public Sneeze plugin package for `sneeze.tpn`.
 ## Local video upscaling
 
 `sne upscale-video` (alias `sne uv`) restores a local constant-frame-rate
-SDR video and saves a square-pixel H.264 MP4 at the source frame rate.
+SDR video and saves a square-pixel MP4 at the source frame rate.
+By default, all three models write HEVC (H.265) using NVENC preset P6,
+HQ tuning and constant QP 20.
 All three models default to 2× the **display width and height**.
 For example, a 720×576 video with a 16:15 sample aspect ratio displays
 at 768×576 and defaults to 1536×1152. Sizing accounts for quarter-turn
@@ -23,7 +25,7 @@ padding as needed for its internal alignment.
 | `--target-size autoxHEIGHT` | `--target-size autox1440` | 2560×1440 |
 
 Use `--scale 1` for restoration at the display size. Inferred dimensions
-round to the nearest even pixel for H.264. An explicit dimension must be
+round to the nearest even pixel for 4:2:0 output. An explicit dimension must be
 even. If you specify both dimensions, their proportions must match the
 display aspect ratio within rounding. Use `auto` on one axis when processing
 inputs with different aspect ratios.
@@ -41,8 +43,8 @@ sne uv --dry-run --output-dir results "first input.mp4" "second input.mp4"
 | Model | Default configuration |
 | --- | --- |
 | `turbo` (default) | FlashVSR+ Turbo, FlashAttention-4, fast decoder with microbatch 2, CPU input decode and NVENC output |
-| `seedvr2` | SeedVR2-7B standard, FlashAttention-4, fused VAE, CPU decode and x264 output |
-| `ltx` | LTX-2.5 22B with the Refine Details adapter at full strength, FlashAttention-4, 2048-pixel VAE tiles, CPU decode and x264 output |
+| `seedvr2` | SeedVR2-7B standard, FlashAttention-4, fused VAE, CPU decode and NVENC output |
+| `ltx` | LTX-2.5 22B with the Refine Details adapter at full strength, FlashAttention-4, 2048-pixel VAE tiles, CPU decode and NVENC output |
 
 `-m both` selects Turbo and SeedVR2. `-m all` selects all three models.
 Each input and model gets its own file. The default name is
@@ -81,13 +83,43 @@ for 8- or 10-bit 4:2:0 SDR AV1 with even stored dimensions on the
 configured codec GPU. Use `--decoder cpu` for an odd stored width or
 height. An explicit hardware request fails if NVDEC cannot decode the input.
 The decoded frames return to host memory for color conversion
-and transfer to the inference GPU. The output remains 8-bit H.264.
+and transfer to the inference GPU. Output is 8-bit 4:2:0 SDR, limited-range BT.709.
 The H.264 NVDEC path requires square pixels, upright orientation and
 tagged limited-range BT.709 8-bit 4:2:0 with left chroma.
 Encoder selection is independent. In auto encoder mode, the command checks
-the requested output size with NVENC before inference and uses CPU x264 when
-NVENC cannot open it. An explicit `--encoder nvenc` reports the error.
+the requested codec and size with NVENC before inference. If the hardware
+cannot encode them, the default settings allow a CPU fallback for the same
+codec. Select `--encoder nvenc` to require hardware encoding.
 The available GPU memory still limits the model's working resolution.
+
+### Choose file size and encoding quality
+
+`--codec hevc` is the default. Choose `--codec av1` for players that support
+AV1, or `--codec lossless` for the previous lossless H.264 output. The codec
+applies to each model selected in the command. The frame writer feeds the
+chosen encoder directly, so HEVC and AV1 jobs need no lossless intermediate.
+
+```sh
+sne uv input.mp4
+sne uv --qp 16 input.mp4
+sne uv --live --codec av1 --qp 28 input.mp4
+sne uv --codec lossless input.mp4
+```
+
+Use `--qp 0..51` for HEVC and `--qp 1..63` for AV1. Lower values generally
+preserve more detail and produce larger files. AV1 uses the libaom quantizer
+scale on both backends. For example, AV1 QP 20 maps to native NVENC index
+80. The same number can yield different sizes and quality across codecs.
+With NVENC, `--preset p1` through
+`p7` controls encoding effort, from fastest to slowest. Both codecs default
+to QP 20 and preset P6 with HQ tuning. HEVC MP4s carry the `hvc1` tag.
+Turbo's `--live` uses short groups of frames so it can start playback
+early. Live and ordinary encodes can therefore differ in size.
+
+With `--encoder cpu`, HEVC uses x265 and AV1 uses libaom. Lossless mode
+uses the earlier model-specific defaults (NVENC for Turbo, x264 for
+SeedVR2 and LTX). The default output filename stays the same. Nondefault
+codec, quantizer or preset choices appear in automatically generated names.
 
 ### Upscale part of a video
 
@@ -143,7 +175,7 @@ a separate live path and replaces the original after verification. With
 Rendering requires a prepared Linux GPU runtime with Docker, the NVIDIA
 Container Toolkit, the pinned images used by the workers, and the selected
 model's weights and runtime adapters. The current workers target NVIDIA
-GB300 inference. Turbo defaults to a separate NVENC-capable codec GPU.
+GB300 inference. HEVC and AV1 default to a separate NVENC-capable codec GPU.
 The host launcher uses `sudo -n docker`. Workers run offline.
 
 Create `sneeze/video-upscale.toml` under your user configuration directory

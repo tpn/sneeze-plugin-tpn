@@ -36,6 +36,9 @@ def test_defaults_and_model_order(source, tmp_path):
         == jobs[0].settings
         == {
             "encoder": "nvenc",
+            "codec": "hevc",
+            "qp": 20,
+            "preset": "p6",
             "decoder": "cpu",
             "seed": 1,
             "audio": "auto",
@@ -46,7 +49,10 @@ def test_defaults_and_model_order(source, tmp_path):
         }
     )
     assert jobs[1].settings == {
-        "encoder": "cpu",
+        "encoder": "nvenc",
+        "codec": "hevc",
+        "qp": 20,
+        "preset": "p6",
         "decoder": "cpu",
         "seed": 42,
         "audio": "auto",
@@ -71,8 +77,13 @@ def test_overrides_resolved_for_each_model(source):
     }
     seed = {"seed_batch": 9, "seed_chunk": 33, "seed_overlap": 0}
     jobs = runner.plan([source], {"model": "both", **shared, **turbo, **seed})
-    assert jobs[0].settings == shared | turbo | {"turbo_lookahead": 0}
-    assert jobs[1].settings == shared | seed | {"seed_lookahead": 0}
+    delivery = {"codec": "hevc", "qp": 20}
+    assert jobs[0].settings == shared | delivery | turbo | {
+        "turbo_lookahead": 0
+    }
+    assert jobs[1].settings == shared | delivery | seed | {
+        "seed_lookahead": 0
+    }
 
 
 def test_all_includes_ltx_with_its_measured_defaults(source):
@@ -85,7 +96,10 @@ def test_all_includes_ltx_with_its_measured_defaults(source):
     assert ltx.output == source.with_name("example input-ltx-2x.mp4")
     assert ltx.settings == {
         "audio": "auto",
-        "encoder": "cpu",
+        "encoder": "nvenc",
+        "codec": "hevc",
+        "qp": 20,
+        "preset": "p6",
         "decoder": "cpu",
         "seed": 42,
         "ltx_prompt": runner.LTX_PROMPT,
@@ -93,6 +107,54 @@ def test_all_includes_ltx_with_its_measured_defaults(source):
         "ltx_vae_tile": 2048,
         "ltx_chunk": 241,
     }
+
+
+@pytest.mark.parametrize(
+    ("options", "suffix"),
+    [
+        ({"codec": "hevc", "qp": "20", "preset": "p6"}, ""),
+        ({"codec": "av1"}, "-av1"),
+        ({"qp": "0"}, "-hevc-qp0"),
+        ({"codec": "hevc", "qp": "51"}, "-hevc-qp51"),
+        ({"codec": "av1", "qp": "1"}, "-av1-qp1"),
+        ({"codec": "av1", "qp": "63", "preset": "p3"}, "-av1-qp63-p3"),
+        ({"codec": "lossless"}, "-lossless"),
+    ],
+)
+def test_delivery_output_names_and_settings(source, options, suffix):
+    jobs = runner.plan(
+        [source], {"model": "all", "compare": True, "live": True, **options}
+    )
+    for job in jobs:
+        assert job.output.name == f"{source.stem}-{job.model}-2x{suffix}.mp4"
+        assert job.settings["codec"] == options.get("codec", "hevc")
+        if job.settings["codec"] == "lossless":
+            assert "qp" not in job.settings and "preset" not in job.settings
+            expected = "nvenc" if job.model == "turbo" else "cpu"
+            assert job.settings["encoder"] == expected
+        else:
+            assert job.settings["qp"] == int(options.get("qp", 20))
+            assert job.settings["preset"] == options.get("preset", "p6")
+    assert jobs[-1].preview.name == f"{source.stem}-all{suffix}-compare.mp4"
+
+
+@pytest.mark.parametrize(
+    ("options", "flag"),
+    [
+        ({"codec": "vvc"}, "--codec"),
+        ({"qp": -1}, "--qp"),
+        ({"qp": 52}, "--qp"),
+        ({"codec": "av1", "qp": 0}, "--qp must be 1..63"),
+        ({"codec": "av1", "qp": 64}, "--qp must be 1..63"),
+        ({"preset": "p0"}, "--preset"),
+        ({"encoder": "cpu", "preset": "p7"}, "--preset"),
+        ({"codec": "lossless", "qp": 20}, "--qp"),
+        ({"codec": "lossless", "preset": "p6"}, "--preset"),
+    ],
+)
+def test_delivery_flag_errors(source, options, flag):
+    with pytest.raises(ValueError, match=flag):
+        runner.plan([source], options)
 
 
 def test_render_needs_a_configured_runtime(source, tmp_path, monkeypatch):
@@ -111,11 +173,14 @@ def test_ltx_overrides_reach_its_offline_container(
     assets = tmp_path / "model-weights"
     (assets / "models").mkdir(parents=True)
     (base / "models").symlink_to(assets / "models")
+    codecs = tmp_path / "codec-adapters"
+    codecs.mkdir()
     config = tmp_path / "video-upscale.toml"
     config.write_text(
         f'root = "{tmp_path.as_posix()}"\n'
         'gpu = "example-device"\n'
         '[paths]\nltx = "model-runtime"\nltx_assets = "model-weights"\n'
+        'codecs = "codec-adapters"\n'
     )
     installation = runner.read_installation(config)
     monkeypatch.setattr(runner, "INSTALLATION", installation)
@@ -136,19 +201,24 @@ def test_ltx_overrides_reach_its_offline_container(
         "ltx",
         "/input/source.mov",
     ]
-    assert cmd[cmd.index("--gpus") + 1] == f"device={runner.GB300}"
+    assert cmd[cmd.index("--gpus") + 1] == "all"
+    assert f"CUDA_VISIBLE_DEVICES={runner.GB300}" in cmd
+    assert f"PYTHONPATH={codecs}:" in " ".join(cmd)
     assert cmd[cmd.index("-w") + 1] == str(base)
-    for path in (assets, base):
+    for path in (assets, base, codecs):
         assert runner.mount(path, path)[1] in cmd
     assert "HF_HUB_OFFLINE=1" in cmd and "--network=none" in cmd
     for key, value in opts.items():
         assert f"VSR_{key.upper()}={value}" in cmd
+    (ltx_cpu,) = runner.plan([source], {"model": "ltx", "encoder": "cpu"})
+    cpu_cmd = runner.container_command(ltx_cpu, tmp_path, "ltx-cpu-test")
+    assert cpu_cmd[cpu_cmd.index("--gpus") + 1] == f"device={runner.GB300}"
+    assert runner.mount(codecs, codecs)[1] not in cpu_cmd
 
 
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("encoder", "nvenc"),
         ("decoder", "nvdec"),
         ("lookahead", 0),
         ("ltx_strength", "nan"),

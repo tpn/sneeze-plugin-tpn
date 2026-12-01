@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Trent Nelson
-"""Render a silent, lossless FlashVSR+ Turbo video."""
+"""Render a silent FlashVSR+ Turbo video."""
 
 import argparse
 import os
+import subprocess
 from fractions import Fraction
 from pathlib import Path
 
@@ -25,34 +26,51 @@ from PIL import Image
 from worker_canvas import ModelCanvas, target_dimensions
 
 
-def install_cpu_encoder(rate):
-    get_writer = video_output.imageio.get_writer
-
-    def lossless_x264(*args, **kwargs):
-        # imageio-ffmpeg rounds its input frame rate to two decimal places.
-        # FFmpeg uses our later, exact input rate for e.g. 24000/1001.
-        kwargs["quality"] = None
-        kwargs["input_params"] = ["-r", str(rate)]
-        kwargs["ffmpeg_log_level"] = "error"
-        kwargs["output_params"] += [
-            "-vf",
-            "scale=out_color_matrix=bt709:out_range=tv",
-            "-qp",
-            "0",
-            "-color_range",
-            "tv",
-            "-colorspace",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-color_primaries",
-            "bt709",
+def verify_delivery(writer):
+    # The pinned OpenCV FFmpeg backend fails to decode AV1. Verify the
+    # first encoded frame with the system FFmpeg; media.py checks every
+    # packet timestamp, frame count, and the actual stream geometry.
+    frame = writer.first_frame
+    if frame is None:
+        raise RuntimeError("No frames were written")
+    raw = subprocess.check_output(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
             "-threads",
-            "8",
+            "4",
+            "-i",
+            writer.destination,
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-threads:v",
+            "1",
+            "-",
         ]
-        return get_writer(*args, **kwargs)
-
-    video_output.imageio.get_writer = lossless_x264
+    )
+    if len(raw) != frame.nbytes:
+        raise RuntimeError("Unexpected first decoded frame size")
+    decoded = np.frombuffer(raw, np.uint8).reshape(frame.shape)
+    return {
+        "path": str(writer.destination),
+        "frames": writer.frame_count,
+        "fps": writer.fps,
+        "width": frame.shape[1],
+        "height": frame.shape[0],
+        "codec": os.environ["VSR_CODEC"],
+        "pixel_format": "yuv420p",
+        "first_frame_color_mae": float(
+            np.abs(decoded.astype(np.int16) - frame).mean()
+        ),
+    }
 
 
 def install_io(canvas, rate, frames, decoder, encoder, lookahead):
@@ -120,32 +138,25 @@ def install_io(canvas, rate, frames, decoder, encoder, lookahead):
 
         pipeline.iter_lq_video = read_ahead
     live = os.getenv("VSR_LIVE") == "1"
-    if live:
-        from worker_io import FFmpegEncoder
+    from worker_io import FFmpegEncoder
 
-        def live_writer(path, **kwargs):
+    def get_writer(path, **kwargs):
+        if live:
             # The host already linked live.mp4 to the public output. Give
             # Turbo its expected temporary path without copying encoded data.
             path = Path(path)
             os.link(path.with_name("live.mp4"), path)
-            return FFmpegEncoder(
-                path, encoder, canvas.width, canvas.height, rate, live=True
-            )
+        return FFmpegEncoder(
+            path, encoder, canvas.width, canvas.height, rate, live=live
+        )
 
-        video_output.imageio.get_writer = live_writer
-    elif encoder == "cpu":
-        install_cpu_encoder(rate)
-    else:
-        import encode_rtx
-
-        encode_rtx.install()
+    video_output.imageio.get_writer = get_writer
+    if os.getenv("VSR_CODEC", "lossless") != "lossless":
+        IncrementalVideoWriter.verify = verify_delivery
     gpu_writer.install(IncrementalVideoWriter)
     append = IncrementalVideoWriter.append
 
     def crop_and_encode(writer, video, **kwargs):
-        if encoder == "nvenc" and not live and writer.frame_count == 0:
-            # Give FFmpeg the exact CFR fraction, including NTSC rates.
-            writer.writer.fps = rate
         rows, columns = canvas.content
         crop = video[..., rows, columns]
         append(writer, crop, **kwargs)

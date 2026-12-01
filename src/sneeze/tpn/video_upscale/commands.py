@@ -21,7 +21,7 @@ class UpscaleVideo(InvariantAwareCommand):
         "Upscale the displayed dimensions of each CFR SDR input "
         "(default 2×). Choose --scale or --target-size to change them. "
         "The CPU decoder handles non-square pixels and quarter-turn "
-        "rotation. Save a lossless H.264 MP4 with live frame progress. "
+        "rotation. Save an HEVC MP4 by default (NVENC P6, HQ, QP 20). "
         "To compare the input with "
         "all three models, run 'sne uv -m all --compare input.mp4'."
     )
@@ -115,9 +115,38 @@ class UpscaleVideo(InvariantAwareCommand):
         _arg = "--encoder"
         _metavar = "MODE"
         _help = (
-            "auto (default), cpu, or nvenc. Auto uses NVENC for Turbo "
-            "when it accepts the output size, otherwise CPU x264. "
-            "SeedVR2 and LTX default to CPU. LTX requires CPU."
+            "auto (default), cpu, or nvenc. Auto prefers RTX NVENC for "
+            "HEVC and AV1, falling back to software for unsupported "
+            "sizes. For lossless, auto prefers NVENC for Turbo and CPU "
+            "x264 for SeedVR2 and LTX."
+        )
+        _mandatory = False
+
+    class CodecArg(StringInvariant):
+        _arg = "--codec"
+        _metavar = "CODEC"
+        _help = (
+            "Output video compression: hevc (H.265, default), av1, "
+            "or lossless (H.264). All three support Turbo --live."
+        )
+        _mandatory = False
+
+    class QpArg(NonNegativeIntegerInvariant):
+        _arg = "--qp"
+        _metavar = "N"
+        _help = (
+            "HEVC quantizer 0-51 or AV1 quantizer 1-63 (default 20). "
+            "Lower values give higher quality and usually larger files. "
+            "Choose --codec lossless for a lossless encode."
+        )
+        _mandatory = False
+
+    class PresetArg(StringInvariant):
+        _arg = "--preset"
+        _metavar = "PRESET"
+        _help = (
+            "NVENC HEVC/AV1 preset, p1 (fastest) to p7 (slowest), "
+            "default p6. All use HQ tuning."
         )
         _mandatory = False
 

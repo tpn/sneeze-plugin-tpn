@@ -343,7 +343,11 @@ def main(source, output):
         with (
             open_reader(source, "cpu", count) as reader,
             open_encoder(
-                output, "cpu", canvas.width, canvas.height, str(rate)
+                output,
+                os.getenv("VSR_ENCODER", "cpu"),
+                canvas.width,
+                canvas.height,
+                str(rate),
             ) as append,
         ):
 

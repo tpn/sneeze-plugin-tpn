@@ -11,10 +11,12 @@ from math import ceil
 from pathlib import Path
 
 if __package__:
+    from .delivery import CODECS
     from .encoder_geometry import resolve_encoder
     from .sizing import resolve_target
     from .time_range import frame_bounds
 else:
+    from delivery import CODECS
     from encoder_geometry import resolve_encoder
     from sizing import resolve_target
     from time_range import frame_bounds
@@ -31,7 +33,9 @@ H264_NVDEC_FORMAT = {
     "chroma_location": "left",
 }
 OUTPUT_FORMAT = {
-    k: v for k, v in H264_NVDEC_FORMAT.items() if k != "chroma_location"
+    k: v
+    for k, v in H264_NVDEC_FORMAT.items()
+    if k not in ("codec_name", "chroma_location")
 }
 
 
@@ -414,6 +418,10 @@ def finalize_audio(
 
 
 def main(model, source):
+    codec = os.getenv("VSR_CODEC", "lossless")
+    if codec not in CODECS:
+        raise ValueError(f"Unsupported output codec: {codec}")
+    video_codec, video_tag = CODECS[codec]
     tracks = streams(source)
     v = video(tracks)
     start, end = os.getenv("VSR_START"), os.getenv("VSR_END")
@@ -519,6 +527,14 @@ def main(model, source):
     out = streams(dest)
     w = video(out)
     frames, first = timestamps(dest, w, rate)
+    if (w.get("codec_name"), w.get("codec_tag_string")) != (
+        video_codec,
+        video_tag,
+    ):
+        raise ValueError(
+            f"Expected {video_codec} ({video_tag}), got "
+            f"{w.get('codec_name')} ({w.get('codec_tag_string')})"
+        )
     if (
         (w["width"], w["height"], frames)
         != (target_width, target_height, count)
@@ -544,7 +560,7 @@ def main(model, source):
     print(
         f"Verified {w['width']}x{w['height']}, {frames} frames "
         f"at {rate} fps, "
-        f"{len(got)} audio track(s).",
+        f"{len(got)} audio track(s), {video_codec} ({video_tag}).",
         flush=True,
     )
 
