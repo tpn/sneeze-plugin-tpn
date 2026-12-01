@@ -33,6 +33,7 @@ dev = [
 [project.entry-points."sneeze.plugins"]
 tpn = "sneeze.tpn"
 tpn-video = "sneeze.tpn.video_upscale"
+tpn-gb300-ocr = "sneeze.tpn.gb300_ocr"
 
 [project.scripts]
 sne-tpn-upscale = "sneeze.tpn.upscale.cli:main"
@@ -46,7 +47,7 @@ include = ["sneeze*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-"sneeze.tpn" = ["ocr_profiles_data/*.json"]
+"sneeze.tpn" = ["ocr_profiles_data/*.json", "ocr_moe_configs_data/*.json"]
 
 [tool.black]
 line-length = 78
