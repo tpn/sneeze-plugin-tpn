@@ -845,3 +845,26 @@ not support that modeled engine argument. Raw engine flags remain outside the
 structured, GPU-profiled path. The lower-level local provider-spec and
 benchmark workflow is documented in
 [`benchmarks/ocr/README.md`](benchmarks/ocr/README.md).
+
+### Raw DeepSeek-OCR on GB300
+
+Install this plugin in the OCR Python environment, select the GB300 with
+`CUDA_VISIBLE_DEVICES`, and run the GB300 command with your usual page flags:
+
+```bash
+sne gb300-ocr-pdf-pages --source-dir ./pages --dest-dir ./ocr --prompt-mode full
+```
+
+The command selects Triton and supplies the bundled fused MoE table.
+It was measured on one GB300 with the pinned BF16 DeepSeek-OCR model
+(64 experts, hidden size 1280, intermediate size 896, top-k 6) using vLLM
+`0.21.1rc1.dev438+g4ff865c38`, Triton `3.6.0`, and PyTorch
+`2.11.0+cu130`. vLLM selects the nearest measured token count from 1, 16,
+32, 64, 1024, 4096, and 16384. Leave `VLLM_TUNED_CONFIG_FOLDER` unset to
+use the bundled table and its runtime version checks. Setting it, even to an
+empty string, delegates config lookup to vLLM and skips those checks.
+
+During inference, the INFO message `Using configuration from` followed by
+the path ending in `ocr_moe_configs_data/E=64,N=896,device_name=NVIDIA_GB300.json`
+confirms vLLM loaded the bundled table. A `Using default MoE config` warning
+for that filename means vLLM fell back to its generic settings.
