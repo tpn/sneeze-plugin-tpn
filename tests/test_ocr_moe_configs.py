@@ -112,7 +112,8 @@ def test_raw_invocation_forwards_options_with_bundled_table(
 
     monkeypatch.setattr(OcrPdfPages, "run", base_run)
     invoke("--batch-size", "7", "--prompt-mode", "full", *backend)
-    expected = resources.files("sneeze.tpn") / "ocr_moe_configs_data"
+    package = Path(str(resources.files("sneeze.tpn"))).resolve()
+    expected = package / "ocr_moe_configs_data"
     assert observed == [(expected, "triton", 7, "full")]
     assert FOLDER not in os.environ
     data = (expected / FILENAME).read_bytes()
