@@ -794,6 +794,11 @@ It was measured on one GB300 with the pinned BF16 DeepSeek-OCR model
 (64 experts, hidden size 1280, intermediate size 896, top-k 6) using vLLM
 `0.21.1rc1.dev438+g4ff865c38`, Triton `3.6.0`, and PyTorch
 `2.11.0+cu130`. vLLM selects the nearest measured token count from 1, 16,
-32, 64, 1024, 4096, and 16384. An explicit `VLLM_TUNED_CONFIG_FOLDER`
-takes precedence. At INFO level, look for `Using configuration from` and
-`ocr_moe_configs_data/E=64,N=896,device_name=NVIDIA_GB300.json`.
+32, 64, 1024, 4096, and 16384. Leave `VLLM_TUNED_CONFIG_FOLDER` unset to
+use the bundled table and its runtime version checks. Setting it, even to an
+empty string, delegates config lookup to vLLM and skips those checks.
+
+During inference, the INFO message `Using configuration from` followed by
+the path ending in `ocr_moe_configs_data/E=64,N=896,device_name=NVIDIA_GB300.json`
+confirms vLLM loaded the bundled table. A `Using default MoE config` warning
+for that filename means vLLM fell back to its generic settings.
