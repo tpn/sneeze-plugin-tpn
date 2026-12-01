@@ -2,6 +2,40 @@
 
 Public Sneeze plugin package for `sneeze.tpn`.
 
+## Extract a video segment
+
+Use `sne extract-segment` (alias `sne es`) to cut a local video with FFmpeg.
+Pass one input and at least one of `--start` or `--end`. Times use the
+source playback clock and accept seconds, `M:SS`, or `H:MM:SS`, including
+fractional seconds. Prefix the end with `+` for a duration from the start.
+A missing start means zero and a missing end means end of file.
+
+```sh
+sne extract-segment --start 1:17 --end +60 input.mp4
+sne es --start 1:17 --end 2:17 -o clip.mp4 input.mp4
+sne es --end +0:12.5 --codec hevc input.mov
+sne es --keyframe --start 1:17 --end +60 input.mp4
+```
+
+The first example writes `input-segment-77s-137s.mp4` beside the input.
+By default FFmpeg encodes H.264 video and AAC audio, selecting video frames
+at or after the start and before the end. Use `--codec hevc` for H.265 with
+the same cut boundaries. Both include the first video stream other than
+cover art and all audio tracks. Subtitles, attachments and other streams
+are omitted.
+
+Use `--keyframe` (equivalently `--codec copy`) to copy MP4-compatible
+video and audio without re-encoding. Playback starts at the nearest visible
+video keyframe at or before the requested start. If `1:17` snaps back to
+`1:15`, then `--end +60` requests an end at `2:15`. An absolute
+`--end 2:17` still requests `2:17`. Frame reordering can extend the
+copied clip slightly past that end. The filenames distinguish a duration
+(`input-segment-77s-plus60s-copy.mp4`) from an absolute end
+(`input-segment-77s-137s-copy.mp4`).
+
+Use `-o FILE.mp4` to choose a filename and `--force` to replace an existing
+output on success. Ctrl-C discards the partial extraction.
+
 ## Local video upscaling
 
 `sne upscale-video` (alias `sne uv`) restores a local constant-frame-rate

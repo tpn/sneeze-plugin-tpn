@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Trent Nelson
 # SPDX-License-Identifier: Apache-2.0
 
-"""Sneeze commands for local GPU video upscaling."""
+"""Sneeze commands for local video upscaling and segment extraction."""
 
 from sneeze.command import CommandError
 from sneeze.commandinvariant import InvariantAwareCommand
@@ -290,6 +290,89 @@ class UpscaleVideo(InvariantAwareCommand):
             print(
                 "\nVideo upscaling cancelled.", file=self.estream, flush=True
             )
+            raise SystemExit(130) from None
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise CommandError(str(exc)) from exc
+
+
+class ExtractSegment(InvariantAwareCommand):
+    """Extract a section of a local video into a new MP4 with FFmpeg."""
+
+    _usage_ = "%prog [options] INPUT"
+    _description_ = (
+        "Write the first video stream (excluding cover art) and all audio "
+        "tracks to an MP4. Choose --start, --end or both. For a one-minute "
+        "clip beginning at 1:17, run 'sne extract-segment --start 1:17 "
+        "--end +60 input.mp4'."
+    )
+    _argc_ = 1
+    _conf_ = False
+    _log_level_ = False
+
+    class StartArg(StringInvariant):
+        _arg = "--start"
+        _metavar = "TIME"
+        _help = (
+            "Start at TIME on the playback clock (inclusive, default 0). "
+            "Use seconds, M:SS or H:MM:SS, optionally with a fraction."
+        )
+        _mandatory = False
+
+    class EndArg(StringInvariant):
+        _arg = "--end"
+        _metavar = "TIME|+DURATION"
+        _help = (
+            "Stop before TIME, or use +DURATION from the selected start "
+            "(the actual keyframe in copy mode). Defaults to end of file."
+        )
+        _mandatory = False
+
+    class OutputArg(StringInvariant):
+        _arg = "-o/--output"
+        _metavar = "FILE"
+        _help = (
+            "Write this MP4. By default the filename includes the range "
+            "next to the input."
+        )
+        _mandatory = False
+
+    class CodecArg(StringInvariant):
+        _arg = "--codec"
+        _metavar = "MODE"
+        _help = (
+            "h264 (default) or hevc for accurate cuts with AAC audio. "
+            "copy is equivalent to --keyframe and requires MP4-compatible "
+            "tracks. Reordered frames can extend playback past the end."
+        )
+        _mandatory = False
+
+    class KeyframeArg(BoolInvariant):
+        _arg = "--keyframe"
+        _help = (
+            "Copy video and audio without re-encoding, starting at the "
+            "nearest visible keyframe at or before --start."
+        )
+        _mandatory = False
+        _default = None
+
+    class ForceArg(BoolInvariant):
+        _arg = "-f/--force"
+        _help = "Replace an existing output after the new segment succeeds."
+        _mandatory = False
+        _default = None
+
+    def run(self):
+        from .segment import extract_segment
+        from .segment_options import relative_duration, segment_options
+
+        try:
+            extract_segment(
+                *segment_options(self.args, self.options),
+                self.ostream,
+                duration=relative_duration(self.options.get("end")),
+            )
+        except KeyboardInterrupt:
+            print("\nExtraction cancelled.", file=self.estream, flush=True)
             raise SystemExit(130) from None
         except (ValueError, OSError, RuntimeError) as exc:
             raise CommandError(str(exc)) from exc

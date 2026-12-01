@@ -606,7 +606,7 @@ def reap_client(proc):
 
 
 @contextmanager
-def worker_client(command, name):
+def worker_client(command, name, *, stderr=subprocess.STDOUT):
     container = None
     proc = None
     try:
@@ -621,7 +621,7 @@ def worker_client(command, name):
             proc = subprocess.Popen(
                 command,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=stderr,
                 text=True,
                 errors="replace",
                 bufsize=1,
