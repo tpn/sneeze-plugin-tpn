@@ -148,7 +148,7 @@ space. Use the usual `--start`, `--end`, `--target-size`, `--audio` and
 `--compare` options.
 
 For HDR and variable-frame-rate footage, the optional
-`sne-prepare-video` command on volt prepares a new SDR/CFR Matroska
+[`sne-prepare-video`](tools/volt/sne-prepare-video) command on volt prepares a new SDR/CFR Matroska
 file and copies the audio. Supply `--tonemap` for tagged BT.2020 PQ/HLG
 footage and `--fps` for variable frame times. Choose the constant rate
 you want to keep. FFmpeg drops or repeats pictures to fit it.

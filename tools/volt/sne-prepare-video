@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Trent Nelson
+"""Prepare HDR or variable-frame-rate video for sne uv on volt."""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from fractions import Fraction
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def positive_rate(value):
+    try:
+        rate = Fraction(value)
+        if rate > 0:
+            return rate
+    except (ValueError, ZeroDivisionError):
+        pass
+    raise argparse.ArgumentTypeError(
+        "choose a positive rate, e.g. 24 or 30000/1001"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--fps",
+        type=positive_rate,
+        help=(
+            "resample the timeline to this constant rate; "
+            "FFmpeg drops or repeats frames as needed"
+        ),
+    )
+    parser.add_argument(
+        "--tonemap",
+        action="store_true",
+        help=(
+            "convert tagged PQ/HLG or wide-gamut BT.2020 "
+            "to limited-range BT.709"
+        ),
+    )
+    parser.add_argument("input", type=Path)
+    parser.add_argument(
+        "output",
+        type=Path,
+        help="new Matroska (.mkv) file with the original audio tracks",
+    )
+    args = parser.parse_args()
+    try:
+        source = args.input.expanduser().resolve(strict=True)
+        if not source.is_file():
+            parser.error("input must be a regular file")
+        dest = args.output.expanduser().absolute()
+        if dest.suffix.lower() != ".mkv" or os.path.lexists(dest):
+            parser.error("choose a new .mkv destination")
+        launcher = shutil.which("sne")
+        if not launcher:
+            parser.error("the installed volt sne command is required on PATH")
+        lib = Path(launcher).resolve().parent / "env/lib"
+        site = next(lib.glob("python*/site-packages"), None)
+        if site is None:
+            parser.error("could not locate the active volt Sneeze release")
+        sys.path.insert(0, str(site))
+        from sneeze.tpn.video_upscale import runner
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        worker = Path(__file__).resolve().with_name("prepare_worker.py")
+        with TemporaryDirectory(
+            dir=dest.parent, prefix=".prepare-video-"
+        ) as tmp:
+            cmd = [
+                *runner.DOCKER,
+                "run",
+                "--rm",
+                "--init",
+                "--network=none",
+                "--pull=never",
+                "--user",
+                f"{os.getuid()}:{os.getgid()}",
+                *runner.mount(source, "/source"),
+                *runner.mount(worker, "/prepare.py"),
+                *runner.mount(runner.WORKERS, "/worker"),
+                *runner.mount(Path(tmp), "/out", writable=True),
+                "--entrypoint",
+                "python3",
+                runner.IMAGE,
+                "-B",
+                "-u",
+                "/prepare.py",
+            ]
+            if args.fps is not None:
+                cmd.extend(["--fps", str(args.fps)])
+            if args.tonemap:
+                cmd.append("--tonemap")
+            subprocess.run(cmd, check=True)
+            os.link(Path(tmp) / "result.mkv", dest)
+        print(dest)
+    except subprocess.CalledProcessError as error:
+        parser.exit(error.returncode or 1)
+    except (OSError, ImportError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
