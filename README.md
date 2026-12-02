@@ -147,18 +147,26 @@ untagged SD YUV to BT.601. Preparation takes additional time and disk
 space. Use the usual `--start`, `--end`, `--target-size`, `--audio` and
 `--compare` options.
 
-HDR and irregular frame times need an explicit choice of SDR tone map or
-constant playback rate. For a tagged BT.2020 PQ or HLG clip, this example
-uses FFmpeg with libzimg and keeps the original audio in Matroska. Choose
-the `fps` value for your footage. For VFR SDR, use just the `fps` filter
-and retain the input color metadata.
+For HDR and variable-frame-rate footage, the optional
+`sne-prepare-video` command on volt prepares a new SDR/CFR Matroska
+file and copies the audio. Supply `--tonemap` for tagged BT.2020 PQ/HLG
+footage and `--fps` for variable frame times. Choose the constant rate
+you want to keep. FFmpeg drops or repeats pictures to fit it.
+
+```sh
+sne-prepare-video --tonemap --fps 30000/1001 hdr-vfr.mkv prepared.mkv
+sne uv -m sparse prepared.mkv
+```
+
+For an even-sized BT.2020 PQ/HLG source on a system with FFmpeg and
+libzimg, the equivalent tone-map and frame-rate filters can also be
+applied manually. This example selects 30 fps.
 
 ```sh
 ffmpeg -n -i hdr-vfr.mkv -map 0:v:0 -map '0:a?' \
   -vf 'zscale=t=linear:npl=100,format=gbrpf32le,tonemap=mobius,zscale=p=bt709:t=bt709:m=bt709:r=limited,format=yuv420p,fps=30' \
   -c:v libx264 -crf 12 -color_primaries bt709 -color_trc bt709 \
   -colorspace bt709 -color_range tv -c:a copy prepared.mkv
-sne uv -m sparse prepared.mkv
 ```
 
 ### Choose file size and encoding quality
