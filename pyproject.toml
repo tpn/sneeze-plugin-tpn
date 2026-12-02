@@ -48,6 +48,7 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "sneeze.tpn" = ["ocr_profiles_data/*.json", "ocr_moe_configs_data/*.json"]
+"sneeze.tpn.video_upscale" = ["sparse_warp.cpp"]
 
 [tool.black]
 line-length = 78

@@ -73,7 +73,16 @@ def verify_delivery(writer):
     }
 
 
-def install_io(canvas, rate, frames, decoder, encoder, lookahead):
+def install_io(
+    canvas,
+    rate,
+    frames,
+    decoder,
+    encoder,
+    lookahead,
+    *,
+    on_segment_written=None,
+):
     def pad_resize(
         frames,
         target_height,
@@ -159,14 +168,19 @@ def install_io(canvas, rate, frames, decoder, encoder, lookahead):
     def crop_and_encode(writer, video, **kwargs):
         rows, columns = canvas.content
         crop = video[..., rows, columns]
+        previous = writer.frame_count
         append(writer, crop, **kwargs)
         count = writer.frame_count
 
         # The async writer's future resolves after all RGB frames in this
         # segment reach FFmpeg. Encoding overlaps the next segment.
         def report(future):
-            if future.exception() is None:
+            if future.exception() is not None:
+                return
+            if on_segment_written is None:
                 print(f"VSR_PROGRESS {count} {frames}", flush=True)
+            else:
+                on_segment_written(count - previous)
 
         writer._pending.add_done_callback(report)
 
@@ -184,6 +198,40 @@ def keep_dit_resident(bundle, state, device):
         raise RuntimeError(
             "Turbo requires GPU-resident transformer and attention caches"
         )
+
+
+def load_model(seed, mode, microbatch):
+    if (
+        torch.cuda.device_count() != 1
+        or torch.cuda.get_device_name(0) != "NVIDIA GB300"
+    ):
+        raise RuntimeError(
+            "Expose only the GB300 to Turbo using CUDA_VISIBLE_DEVICES"
+        )
+    torch.cuda.set_device(0)
+    torch.cuda.set_per_process_memory_fraction(
+        220 * 2**30 / torch.cuda.get_device_properties(0).total_memory
+    )
+    sparse_fa4.install()
+    stream._offload_dit = stream._restore_dit = keep_dit_resident
+    source_dir = Path(inference.__file__).resolve().parents[1]
+    weights = Path(decoder_speed.__file__).resolve().parent / "models/turbo"
+    config = stream_config_for_mode(
+        "turbo",
+        seed=seed,
+        decode_every=4,
+        tiny_decoder_mode="parallel",
+        cache_offload_mode="never",
+        attn_kernel="triton_block_sparse",
+    )
+    model = build_inference_pipeline(
+        config, model_paths_for_mode(source_dir, "turbo", weights)
+    )
+    variant = "packed-poly" if mode == "fast" else "packed-swap"
+    decoder_speed.install(
+        model.bundle.decoder, variant, chunk=microbatch, gpu_output=True
+    )
+    return model
 
 
 def main():
@@ -220,40 +268,11 @@ def main():
         )
     if not 0 <= seed <= 2**32 - 1:
         parser.error("The seed must be between 0 and 4294967295")
-    if (
-        torch.cuda.device_count() != 1
-        or torch.cuda.get_device_name(0) != "NVIDIA GB300"
-    ):
-        raise RuntimeError(
-            "Expose only the GB300 to Turbo using CUDA_VISIBLE_DEVICES"
-        )
-    torch.cuda.set_device(0)
-    torch.cuda.set_per_process_memory_fraction(
-        220 * 2**30 / torch.cuda.get_device_properties(0).total_memory
-    )
-    sparse_fa4.install()
-    stream._offload_dit = stream._restore_dit = keep_dit_resident
     canvas = ModelCanvas(
         width, height, *target_dimensions(width, height), INPUT_MULTIPLE
     )
     install_io(canvas, rate, expected, decoder, encoder, lookahead)
-    source_dir = Path(inference.__file__).resolve().parents[1]
-    weights = Path(decoder_speed.__file__).resolve().parent / "models/turbo"
-    config = stream_config_for_mode(
-        "turbo",
-        seed=seed,
-        decode_every=4,
-        tiny_decoder_mode="parallel",
-        cache_offload_mode="never",
-        attn_kernel="triton_block_sparse",
-    )
-    model = build_inference_pipeline(
-        config, model_paths_for_mode(source_dir, "turbo", weights)
-    )
-    variant = "packed-poly" if mode == "fast" else "packed-swap"
-    decoder_speed.install(
-        model.bundle.decoder, variant, chunk=microbatch, gpu_output=True
-    )
+    model = load_model(seed, mode, microbatch)
     result = model.infer(
         InferenceRequest(
             input_path=args.input,

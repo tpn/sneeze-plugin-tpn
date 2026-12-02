@@ -19,6 +19,7 @@ else:
 
 LABELS = {
     "turbo": "FlashVSR+ Turbo",
+    "sparse": "Sparse Turbo",
     "seedvr2": "SeedVR2-7B",
     "ltx": "LTX-2.5 Refine Details",
 }
