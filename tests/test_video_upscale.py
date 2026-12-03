@@ -63,6 +63,90 @@ def test_defaults_and_model_order(source, tmp_path):
     }
 
 
+@pytest.mark.parametrize("name", ["sparse", "sparse-turbo"])
+def test_sparse_model_uses_one_canonical_output_and_preview(source, name):
+    from sneeze.tpn.video_upscale.compare import LABELS
+
+    (job,) = runner.plan([source], {"model": name, "compare": True})
+    assert job.model == "sparse" and LABELS[job.model] == "Sparse Turbo"
+    assert job.output == source.with_name("example input-sparse-2x.mp4")
+    assert job.preview == source.with_name("example input-sparse-compare.mp4")
+    assert job.settings == {
+        "encoder": "nvenc",
+        "codec": "hevc",
+        "qp": 20,
+        "preset": "p6",
+        "decoder": "cpu",
+        "audio": "auto",
+        "seed": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("decoder", "nvdec"),
+        ("live", True),
+        ("lookahead", 0),
+        ("turbo_decoder", "fast"),
+    ],
+)
+def test_sparse_rejects_unused_controls(source, flag, value):
+    with pytest.raises(ValueError, match="--" + flag.replace("_", "-")):
+        runner.plan([source], {"model": "sparse-turbo", flag: value})
+
+
+def test_sparse_worker_reuses_turbo_assets_and_optional_ffmpeg(
+    source, tmp_path, monkeypatch
+):
+    base = tmp_path / "turbo-runtime"
+    (base / "cache").mkdir(parents=True)
+    (base / "models").mkdir()
+    installation = {"root": str(tmp_path), "paths": {"turbo": base.name}}
+    monkeypatch.setattr(runner, "INSTALLATION", installation)
+    monkeypatch.setattr(runner, "GB300", "example-device")
+    (job,) = runner.plan(
+        [source],
+        {
+            "model": "sparse",
+            "encoder": "cpu",
+            "codec": "av1",
+            "qp": 32,
+            "seed": 0,
+            "audio": "drop",
+            "target_size": "autox1080",
+        },
+    )
+    cmd = runner.container_command(job, tmp_path, "sparse-test")
+    assert cmd[-3:] == ["/worker/media.py", "sparse", "/input/source.mov"]
+    assert cmd[cmd.index("--gpus") + 1] == "device=example-device"
+    assert runner.mount(base / "cache", base / "cache", True)[1] in cmd
+    lib = next(arg for arg in cmd if arg.startswith("PYTHONPATH="))
+    assert str(base) in lib.split("=")[1].split(":")
+    assert str(tmp_path / "flashvsr/source") in lib.split("=")[1].split(":")
+    assert {
+        "VSR_ENCODER=cpu",
+        "VSR_CODEC=av1",
+        "VSR_QP=32",
+        "VSR_SEED=0",
+        "VSR_AUDIO=drop",
+        "VSR_TARGET_SIZE=autox1080",
+    } <= set(cmd)
+    assert all("/sparse-ffmpeg" not in arg for arg in cmd)
+
+    ffmpeg = tmp_path / "ffmpeg"
+    ffmpeg.touch()
+    installation["sparse_ffmpeg"] = str(ffmpeg)
+    with pytest.raises(ValueError, match="sparse_ffmpeg"):
+        runner.container_command(job, tmp_path, "sparse-test")
+    ffmpeg.chmod(0o700)
+    cmd = runner.container_command(job, tmp_path, "sparse-test")
+    assert runner.mount(ffmpeg, "/sparse-ffmpeg")[1] in cmd
+    (dense,) = runner.plan([source], {})
+    dense_cmd = runner.container_command(dense, tmp_path, "dense-test")
+    assert runner.mount(ffmpeg, "/sparse-ffmpeg")[1] not in dense_cmd
+
+
 def test_overrides_resolved_for_each_model(source):
     shared = {
         "encoder": "cpu",
@@ -345,6 +429,24 @@ def test_execute_progress_and_atomic_replacement(
         assert out.strip() == str(dest)
         assert dest.read_bytes() == b"candidate"
     assert not list(tmp_path.glob(".sne-upscale-*"))
+
+
+def test_sparse_stage_messages_are_visible_before_frame_progress():
+    script = (
+        "print('Preparing square-pixel input')\n"
+        "print('Sparse Turbo: enhancing anchor frames')\n"
+        "print('VSR_PROGRESS 2 2')"
+    )
+    messages = []
+    count = runner.monitor(
+        [sys.executable, "-c", script], "sparse", messages.append, False
+    )
+    assert count == 2
+    assert messages[:2] == [
+        "Preparing square-pixel input",
+        "Sparse Turbo: enhancing anchor frames",
+    ]
+    assert "2/2 frames (100%)" in messages[-1]
 
 
 def test_comparison_reserved_before_rendering(source, tmp_path):

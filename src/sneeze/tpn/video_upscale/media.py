@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import ExitStack
 from fractions import Fraction
 from math import ceil
 from pathlib import Path
@@ -14,11 +15,13 @@ if __package__:
     from .delivery import CODECS
     from .encoder_geometry import resolve_encoder
     from .sizing import resolve_target
+    from .sparse_input import sparse_source
     from .time_range import frame_bounds
 else:
     from delivery import CODECS
     from encoder_geometry import resolve_encoder
     from sizing import resolve_target
+    from sparse_input import sparse_source
     from time_range import frame_bounds
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -446,6 +449,8 @@ def main(model, source):
             "hevc",
         )
         input_label = "FFmpeg CPU" if ffmpeg_input else "OpenCV CPU"
+    if model == "sparse":
+        input_label = "FFmpeg CPU"
     raw_rate = v.get("avg_frame_rate", "0/0")
     rate = Fraction(v["r_frame_rate"] if raw_rate == "0/0" else raw_rate)
     if rate <= 0:
@@ -504,12 +509,38 @@ def main(model, source):
     )
     silent = WORK / "video.mp4"
     dest = WORK / "verified.mp4"
-    print(f"Loading {model} on the GB300…", flush=True)
-    subprocess.run(
-        [sys.executable, "-u", SCRIPTS / f"{model}.py", source, silent],
-        env=env,
-        check=True,
-    )
+    with ExitStack() as inputs:
+        model_source = source
+        if model == "sparse":
+            model_source, work_width, work_height = inputs.enter_context(
+                sparse_source(
+                    source,
+                    WORK,
+                    v,
+                    (width, height),
+                    rate,
+                    count,
+                    clip_env,
+                    needs_display_transform(v),
+                )
+            )
+            env.update(JOB_WIDTH=str(work_width), JOB_HEIGHT=str(work_height))
+            # The sparse worker reads a complete selected timeline from frame
+            # zero. Original timestamps below still select audio for delivery.
+            for key in clip_env:
+                env.pop(key, None)
+        print(f"Loading {model} on the GB300…", flush=True)
+        subprocess.run(
+            [
+                sys.executable,
+                "-u",
+                SCRIPTS / f"{model}.py",
+                model_source,
+                silent,
+            ],
+            env=env,
+            check=True,
+        )
     print(
         "Finalizing MP4 and checking video timing and audio tracks…",
         flush=True,
