@@ -868,3 +868,84 @@ During inference, the INFO message `Using configuration from` followed by
 the path ending in `ocr_moe_configs_data/E=64,N=896,device_name=NVIDIA_GB300.json`
 confirms vLLM loaded the bundled table. A `Using default MoE config` warning
 for that filename means vLLM fell back to its generic settings.
+
+## Run local model servers
+
+The plugin exposes the `sne llm` command on each configured host. Use
+`sne llm help` for the command index, `sne llm switch --help` for launch
+options, or `sne llm schema --json` for command, configuration and adapter
+field descriptions. The schema works before configuring a host.
+
+Site definitions live in `$XDG_CONFIG_HOME/sneeze/llm/host.json` (normally
+`~/.config/sneeze/llm/host.json`). Select another file with
+`SNE_LLM_HOST_CONFIG` or `--host-config FILE`. The separate registry under
+the Sneeze state directory holds additions, saved defaults and launch
+evidence. Hardware slots can use different adapters. This example serves
+a downloaded GGUF file using `llama-server` on PATH. The weight paths
+are relative to the host config directory.
+
+```json
+{
+  "version": 1,
+  "roots": ["weights"],
+  "slots": {"cpu": {"default": "local-gguf"}},
+  "adapters": {"llama": {
+    "type": "external",
+    "argv": ["llama-server", "--model",
+             "{model_path}/model.gguf", "--alias", "{served_alias}",
+             "--port", "{port}", "--host", "{listener}", "--ctx-size", "{context}"]
+  }},
+  "models": {"local-gguf": {"path": "weights/example", "format": "gguf"}},
+  "profiles": {"local-cpu": {"model": "local-gguf", "engine": "llama.cpp",
+    "adapter": "llama", "settings": {"context": 8192, "port": 18090}}}
+}
+```
+
+```sh
+sne llm list --available --json
+sne llm start
+sne llm status
+sne llm show local-gguf --native-help
+sne llm switch local-gguf --context 4096 --dry-run
+sne llm client pi -- --help
+sne llm request --body-file - --stream < request.json
+sne llm stop
+```
+
+To use a site-maintained serving backend, set
+`adapters.<id>.implementation` in the host config to the absolute path of
+its Python source file or package `__init__.py`. The named module exports
+`create_adapter(config, *, name, state_dir)`. The factory receives the
+host configuration, adapter ID and local state directory and returns an
+object implementing the operations listed by `sne llm schema --json`.
+Keep service launches and probes in the corresponding operation methods.
+The schema command can then inspect the object's method docstrings without
+starting a service.
+
+A module can publish its field descriptions through a `CONFIG_FIELDS`
+dictionary. For example, `{"queue": "Local scheduler queue name."}` on a
+hook named `batch` appears as `adapters.batch.queue` in the schema.
+Keys beginning with `adapters.*.` also resolve under the configured adapter
+ID. On an unconfigured host, the schema describes the built-in external
+adapter. Set `--host-config FILE` to inspect a specific site's extensions.
+
+A model selector can be a stable ID, alias, pinned Hub revision or unique
+prefix. Only `default set` changes the saved default. Pass native engine
+and client arguments after `--`. Sneeze logs the original argument vector.
+Supply credentials through a file or environment reference and private
+requests through `--body-file FILE` or stdin. Site-maintained client
+templates supply the profile's sampling and reasoning defaults. Each client
+invocation gets its own configuration directory.
+
+```sh
+sne llm discover --hub OWNER/REPO --revision REV --emit-spec |
+  sne llm register --file -
+sne llm fetch MODEL_ID --dry-run
+sne llm fetch MODEL_ID
+sne llm verify MODEL_ID
+sne llm export MODEL_ID
+```
+
+Use `adopt` for existing local downloads before requesting cleanup.
+`purge MODEL_ID` previews files and reclaimable space. Use `--apply` to
+delete the eligible files. `unregister` retains the checkpoint on disk.
