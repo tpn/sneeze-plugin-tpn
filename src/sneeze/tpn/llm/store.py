@@ -269,7 +269,7 @@ class Store:
             model = definition.copy()
             download = reg["downloads"].get(mid, {})
             if download.get("manifest"):
-                model["manifest"] = download["manifest"]
+                model.setdefault("manifest", download["manifest"])
             if download.get("path"):
                 model["path"] = download["path"]
             if model.get("path"):

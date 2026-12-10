@@ -222,6 +222,20 @@ def test_installed_hub_round_trip_and_resume(site):
         assert cli(config, "fetch", mid)["managed"]
         assert gets["config.json"] == 1
         assert cli(config, "verify", mid)["verification"]["complete"]
+        # An updated transfer set supersedes the manifest cached by fetch.
+        manifest = spec["models"][mid]["manifest"]
+        manifest["tokenizer.json"] = {"size": 7}
+        cli(config, "update", "--file", "-", input=json.dumps(spec))
+        assert (
+            cli(config, "verify", mid, error=True)["code"]
+            == "incomplete_weights"
+        )
+        assert cli(config, "fetch", mid, "--dry-run")["pending"] == [
+            "tokenizer.json"
+        ]
+        assert Store(config).registry["downloads"][mid]["managed"]
+        del manifest["tokenizer.json"]
+        cli(config, "update", "--file", "-", input=json.dumps(spec))
         file = Path(first["path"]) / "model.safetensors"
         file.write_bytes(b"x" * file.stat().st_size)
         assert (

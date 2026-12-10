@@ -238,6 +238,9 @@ def _register(store, spec, *, update):
                             for k in ("path", "repo", "revision")
                         ):
                             reg["downloads"].pop(name, None)
+                        elif old.get("manifest") != row.get("manifest"):
+                            download = reg["downloads"].get(name, {})
+                            download.pop("manifest", None)
                 reg[group][name] = row
         models = reg["models"] | store.config["models"]
         profiles = reg["profiles"] | store.config["profiles"]
