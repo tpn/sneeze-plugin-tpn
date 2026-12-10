@@ -397,6 +397,16 @@ def container_command(job, stage, name):
         return root / path
 
     runtime = "turbo" if job.model == "sparse" else job.model
+    allocator = INSTALLATION.get("pytorch_alloc_conf", {})
+    if not isinstance(allocator, dict):
+        raise ValueError(
+            f"Expected a [pytorch_alloc_conf] table in {CONFIG_PATH}"
+        )
+    alloc_conf = allocator.get(runtime, "expandable_segments:True")
+    if not isinstance(alloc_conf, str) or not alloc_conf.strip():
+        raise ValueError(
+            f"Invalid [pytorch_alloc_conf].{runtime} in {CONFIG_PATH}"
+        )
     base = asset(runtime, runtime)
     ltx = job.model == "ltx"
     cache = base / "cache"
@@ -449,11 +459,16 @@ def container_command(job, stage, name):
         "OMP_NUM_THREADS": "8",
         "PYTHONDONTWRITEBYTECODE": "1",
         "IMAGEIO_FFMPEG_EXE": "/usr/bin/ffmpeg",
-        "PYTORCH_ALLOC_CONF": "expandable_segments:True",
+        "PYTORCH_ALLOC_CONF": alloc_conf,
         "HOME": cache,
         "TRITON_CACHE_DIR": cache / "triton",
         "PYTHONPATH": os.pathsep.join(map(str, imports)),
     }
+    if "codec_gpu" in INSTALLATION:
+        codec_gpu = INSTALLATION["codec_gpu"]
+        if not isinstance(codec_gpu, str) or not codec_gpu.strip():
+            raise ValueError(f"Set the codec GPU UUID in {CONFIG_PATH}")
+        env["SNE_CODEC_GPU_UUID"] = codec_gpu
     if ltx:
         env.update(HF_HUB_OFFLINE="1", HF_HOME=cache / "huggingface")
     env.update({"VSR_" + k.upper(): v for k, v in job.settings.items()})

@@ -265,6 +265,26 @@ root = "/path/to/video-runtimes"
 gpu = "GPU-<inference-device-uuid>"
 ```
 
+On Bolt WSL2, also set the top-level `codec_gpu` to the RTX UUID and
+use fixed PyTorch allocator segments for the GB300. Sparse Turbo shares
+the `turbo` allocator setting.
+
+```toml
+codec_gpu = "GPU-<codec-device-uuid>"
+
+[pytorch_alloc_conf]
+turbo = "expandable_segments:False"
+seedvr2 = "expandable_segments:False"
+ltx = "expandable_segments:False"
+```
+
+The runner passes `codec_gpu` to the runtime adapters as
+`SNE_CODEC_GPU_UUID`. Provision `encode_rtx` and `decode_rtx` adapters
+that read this variable into their `RTX_UUID` when selecting a GPU
+through the configuration. Volt's existing adapters supply their own UUID
+when `codec_gpu` is omitted. Each runtime defaults to
+`expandable_segments:True` unless configured separately.
+
 The optional top-level `sparse_ffmpeg` path selects a host FFmpeg
 executable with `hevc_nvenc` and `-split_encode_mode` support. Sparse
 Turbo can use both NVENC engines on a compatible codec GPU for 4K HEVC

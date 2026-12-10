@@ -120,6 +120,8 @@ def test_sparse_worker_reuses_turbo_assets_and_optional_ffmpeg(
     cmd = runner.container_command(job, tmp_path, "sparse-test")
     assert cmd[-3:] == ["/worker/media.py", "sparse", "/input/source.mov"]
     assert cmd[cmd.index("--gpus") + 1] == "device=example-device"
+    assert "PYTORCH_ALLOC_CONF=expandable_segments:True" in cmd
+    assert not any(arg.startswith("SNE_CODEC_GPU_UUID=") for arg in cmd)
     assert runner.mount(base / "cache", base / "cache", True)[1] in cmd
     lib = next(arg for arg in cmd if arg.startswith("PYTHONPATH="))
     assert str(base) in lib.split("=")[1].split(":")
@@ -145,6 +147,28 @@ def test_sparse_worker_reuses_turbo_assets_and_optional_ffmpeg(
     (dense,) = runner.plan([source], {})
     dense_cmd = runner.container_command(dense, tmp_path, "dense-test")
     assert runner.mount(ffmpeg, "/sparse-ffmpeg")[1] not in dense_cmd
+
+
+@pytest.mark.parametrize("model", ["sparse", "turbo", "seedvr2", "ltx"])
+def test_configured_codec_gpu_and_runtime_allocator(
+    source, tmp_path, monkeypatch, model
+):
+    runtime = "turbo" if model == "sparse" else model
+    base = tmp_path / runtime
+    (base / "models").mkdir(parents=True)
+    (base / "cache").mkdir()
+    monkeypatch.setattr(runner, "GB300", "inference-uuid")
+    installation = {
+        "root": str(tmp_path),
+        "codec_gpu": "encoder-uuid",
+        "pytorch_alloc_conf": {runtime: "expandable_segments:False"},
+    }
+    monkeypatch.setattr(runner, "INSTALLATION", installation)
+    (job,) = runner.plan([source], {"model": model})
+    cmd = runner.container_command(job, tmp_path, "configured-worker")
+    assert "CUDA_VISIBLE_DEVICES=inference-uuid" in cmd
+    assert "SNE_CODEC_GPU_UUID=encoder-uuid" in cmd
+    assert "PYTORCH_ALLOC_CONF=expandable_segments:False" in cmd
 
 
 def test_overrides_resolved_for_each_model(source):
