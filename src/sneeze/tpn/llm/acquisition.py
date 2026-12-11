@@ -368,7 +368,7 @@ def local_spec(path):
 def discover_local(store, requested=None):
     """Find complete and partial models beneath the requested roots."""
     roots = (
-        [store.local_path(requested)]
+        [Path(requested).expanduser().resolve()]
         if requested
         else [store.local_path(p) for p in store.config.get("roots", [])]
     )
@@ -489,17 +489,39 @@ def fetch(store, mid, model, dry_run=False):
     if dry_run:
         return result
     previous = store.registry["downloads"].get(mid, {})
-    managed = previous.get("managed", False) if path.exists() else True
+    exists = path.exists()
+    if not exists or previous.get("path") != str(path):
+        previous = {}
+    managed = not exists or previous.get("managed", False)
     path.mkdir(parents=True, exist_ok=True)
+    if managed:
+        directory = path.stat()
+        if previous and previous.get("directory") != [
+            directory.st_dev,
+            directory.st_ino,
+        ]:
+            raise LlmError(
+                "changed_ownership", "The managed directory was replaced"
+            )
+        for name in pending:
+            try:
+                current = _fingerprint((path / name).lstat())
+            except FileNotFoundError:
+                continue
+            if previous.get("files", {}).get(name) != current:
+                raise LlmError(
+                    "changed_ownership",
+                    f"Cannot replace an unowned file: {name}",
+                )
 
     # An interrupted acquisition must not turn its partial snapshot into
     # an unowned preexisting download on retry.
     def save():
-        record = (
-            _paths_record(path, manifest)
-            if managed
-            else {"path": str(path), "managed": False}
-        )
+        if managed:
+            record = _paths_record(path, pending)
+            record["files"] = previous.get("files", {}) | record["files"]
+        else:
+            record = {"path": str(path), "managed": False}
         record["manifest"] = manifest
         with store.transaction() as reg:
             reg["downloads"][mid] = record
@@ -573,7 +595,12 @@ def adopt(store, mid, model, requested=None, dry_run=False):
         raise LlmError(
             "missing_path", "Supply --path for an existing checkpoint"
         )
-    path = store.local_path(raw_path)
+    path = Path(raw_path).expanduser().resolve()
+    site_path = store.model_path(store.config["models"].get(mid, {}))
+    if site_path and path != site_path:
+        raise LlmError(
+            "site_definition", f"{mid} is configured to use {site_path}"
+        )
     _allowed(store, path)
     checked = inspect_weights(path, model.get("manifest"))
     if not checked["complete"]:
@@ -614,7 +641,7 @@ def purge(store, mid, model, active, *, apply=False):
     The Hub's separately managed global blob pool stays owned by the Hub.
     """
     record = store.registry["downloads"].get(mid, {})
-    if not record.get("managed"):
+    if not record.get("managed") or record.get("path") != model.get("path"):
         raise LlmError(
             "not_owned", "Use adopt before purging an existing download"
         )
@@ -737,5 +764,15 @@ def purge(store, mid, model, active, *, apply=False):
                     if exc.errno not in (errno.ENOTEMPTY, errno.ENOENT):
                         raise
         with store.transaction() as reg:
-            reg["downloads"].pop(mid, None)
+            if path.is_dir() and model.get("repo"):
+                # Hub local_dir metadata or user files can keep the directory
+                # alive. Retain its identity without claiming any contents.
+                reg["downloads"][mid] = {
+                    "path": str(path),
+                    "managed": True,
+                    "directory": record["directory"],
+                    "files": {},
+                }
+            else:
+                reg["downloads"].pop(mid, None)
     return result

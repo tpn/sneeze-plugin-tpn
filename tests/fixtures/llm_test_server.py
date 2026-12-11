@@ -4,6 +4,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -39,6 +40,8 @@ if __name__ == "__main__":
             [sys.executable, "-c", "import time;time.sleep(20)"]
         )
         Path(destination).with_suffix(".child").write_text(str(worker.pid))
+        if "--hold-leader" in sys.argv:
+            signal.pause()
         raise SystemExit(19)
     if "--break-launch" in sys.argv:
         raise SystemExit(19)

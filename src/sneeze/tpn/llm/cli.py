@@ -531,13 +531,34 @@ def _execute(command, args):
     if command == "show":
         from . import catalog
 
-        mid, pid = store.resolve(args.selector, args.profile, args.engine)
+        mid, matched_profile = store.match(args.selector)
         result = catalog.detail(store, mid)
-        if pid or args.engine or args.native_help:
+        launch_requested = any(
+            (
+                matched_profile,
+                args.profile,
+                args.engine,
+                args.slot,
+                args.native_help,
+                args.native_argv,
+                any(getattr(args, k, None) is not None for k in LAUNCH),
+            )
+        )
+        try:
             plan = lifecycle.effective_plan(store, args)
-            result["effective"] = plan
-            if args.native_help:
-                result["native_help"] = lifecycle.native_help(store, plan)
+        except LlmError as exc:
+            needs_slot = exc.code == "unknown_slot" and not store.config.get(
+                "default_slot"
+            )
+            if not launch_requested and (
+                exc.code in {"ambiguous_profile", "missing_profile"}
+                or needs_slot
+            ):
+                return result
+            raise
+        result["effective"] = plan
+        if args.native_help:
+            result["native_help"] = lifecycle.native_help(store, plan)
         return result
     if command == "request" or command.startswith("client "):
         from . import clients
@@ -595,7 +616,7 @@ def main(argv, host_config=None, json_output=False):
         )
         if result is None:
             return
-        if command not in {"export", "request", "schema"} and not getattr(
+        if command not in {"request", "schema"} and not getattr(
             args, "emit_spec", False
         ):
             result = redact(result)

@@ -180,15 +180,13 @@ def _validate_model(store, mid, model):
     if model.get("role", "primary") not in {"primary", "draft"}:
         raise LlmError("bad_spec", "Expected a primary or draft model role")
     if model.get("repo"):
-        path = acquisition.cache_path(
+        acquisition.cache_path(
             store, model["repo"], model.get("revision", "")
         )
-        model.setdefault("path", str(path))
-    if not model.get("path"):
+    elif not model.get("path"):
         raise LlmError(
             "bad_spec", f"{mid} must specify a path or a pinned repo"
         )
-    model["path"] = str(store.local_path(model["path"]))
     acquisition.manifest_ok(model.get("manifest", {}))
 
 
@@ -233,11 +231,15 @@ def _register(store, spec, *, update):
                     ).add(name)
                     if group == "models":
                         old = reg[group].get(name, {})
-                        if any(
+                        old_path = store.model_path(old)
+                        if store.model_path(row) != old_path or any(
                             old.get(k) != row.get(k)
-                            for k in ("path", "repo", "revision")
+                            for k in ("repo", "revision")
                         ):
                             reg["downloads"].pop(name, None)
+                        elif old.get("manifest") != row.get("manifest"):
+                            download = reg["downloads"].get(name, {})
+                            download.pop("manifest", None)
                 reg[group][name] = row
         models = reg["models"] | store.config["models"]
         profiles = reg["profiles"] | store.config["profiles"]
@@ -277,7 +279,19 @@ def _unregister(store, mid, active, dry_run):
         )
     for slot in store.config["slots"]:
         default = store.default(slot)
-        if default and store.match(default)[0] == mid:
+        if not default:
+            continue
+        try:
+            referenced = store.match(default)[0] == mid
+        except LlmError as exc:
+            if exc.code == "unknown_selector":
+                continue
+            if exc.code != "ambiguous_selector":
+                raise
+            referenced = any(
+                match["model"] == mid for match in exc.details["matches"]
+            )
+        if referenced:
             raise LlmError(
                 "saved_default",
                 f"Choose a different default for {slot} first",
@@ -367,8 +381,9 @@ def run(command, args, store):
         }
     if command in {"export", "profiles"}:
         mid = store.match(args.selector)[0] if args.selector else None
+        definitions = store.registry["models"] | store.config["models"]
         models = {
-            k: v for k, v in store.models.items() if not mid or k == mid
+            k: v for k, v in definitions.items() if not mid or k == mid
         }
         profiles = {
             p: v for p, v in store.profiles.items() if v["model"] in models
