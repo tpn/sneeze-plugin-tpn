@@ -40,9 +40,9 @@ output on success. Ctrl-C discards the partial extraction.
 
 `sne upscale-video` (alias `sne uv`) restores a local constant-frame-rate
 SDR video and saves a square-pixel MP4 at the source frame rate.
-By default, all three models write HEVC (H.265) using NVENC preset P6,
+By default, the models write HEVC (H.265) using NVENC preset P6,
 HQ tuning and constant QP 20.
-All three models default to 2× the **display width and height**.
+All models default to 2× the **display width and height**.
 For example, a 720×576 video with a 16:15 sample aspect ratio displays
 at 768×576 and defaults to 1536×1152. Sizing accounts for quarter-turn
 rotation and rounds fractional display widths to whole pixels first.
@@ -66,6 +66,7 @@ inputs with different aspect ratios.
 
 ```sh
 sne uv input.mp4
+sne uv -m sparse input.mp4
 sne uv --target-size autox1080 input.mp4
 sne uv -m seedvr2 -o enhanced.mp4 input.mp4
 sne uv -m seedvr2 --decoder nvdec --encoder nvenc input-av1.mp4
@@ -77,10 +78,12 @@ sne uv --dry-run --output-dir results "first input.mp4" "second input.mp4"
 | Model | Default configuration |
 | --- | --- |
 | `turbo` (default) | FlashVSR+ Turbo, FlashAttention-4, fast decoder with microbatch 2, CPU input decode and NVENC output |
+| `sparse` (alias `sparse-turbo`) | Turbo on every eighth frame and detected scene cuts, with motion-compensated detail on intervening frames |
 | `seedvr2` | SeedVR2-7B standard, FlashAttention-4, fused VAE, CPU decode and NVENC output |
 | `ltx` | LTX-2.5 22B with the Refine Details adapter at full strength, FlashAttention-4, 2048-pixel VAE tiles, CPU decode and NVENC output |
 
-`-m both` selects Turbo and SeedVR2. `-m all` selects all three models.
+`-m both` selects Turbo and SeedVR2. `-m all` selects Turbo, SeedVR2 and LTX.
+Use `-m sparse` to run Sparse Turbo.
 Each input and model gets its own file. The default name is
 `<input-stem>-<model>-2x.mp4`. Custom sizes appear in the output names.
 With `--compare`, the command also produces a labeled viewing copy. The
@@ -125,6 +128,48 @@ the requested codec and size with NVENC before inference. If the hardware
 cannot encode them, the default settings allow a CPU fallback for the same
 codec. Select `--encoder nvenc` to require hardware encoding.
 The available GPU memory still limits the model's working resolution.
+
+### Sparse Turbo
+
+`sne uv -m sparse input.mp4` automatically sizes its neural keyframes to
+fit the requested output within 2560×1440, or 1440×2560 in portrait. At
+the default 2× scale, a 720p input uses full 1440p keyframes. A 1080p
+input uses 1440p keyframes and delivers 4K. Both use stride 8. The
+motion estimator follows the current source picture between keyframes
+and resets at detected cuts. Fast-changing details can soften between
+keyframes. The output plays at the source frame rate.
+
+Sparse uses FFmpeg CPU decoding. It handles rotation, non-square pixels,
+odd stored dimensions, and SDR color and bit-depth conversion. Inputs
+that need conversion use a temporary lossless working video, while sizing
+and audio follow the original source. Untagged HD YUV defaults to BT.709,
+untagged SD YUV to BT.601. Preparation takes additional time and disk
+space. Use the usual `--start`, `--end`, `--target-size`, `--audio` and
+`--compare` options.
+
+For HDR and variable-frame-rate footage, the optional
+[`sne-prepare-video`](tools/volt/sne-prepare-video) command on volt prepares a new SDR/CFR Matroska
+file and copies the audio. Supply `--tonemap` for BT.2020 SDR gamut
+conversion or BT.2020 non-constant-luminance PQ/HLG tone mapping.
+The helper recognizes BT.2020 matrix tags even when primaries are
+unspecified. Supply `--fps` for variable frame times. Choose the
+constant rate you want to keep. FFmpeg drops or repeats pictures to fit it.
+
+```sh
+sne-prepare-video --tonemap --fps 30000/1001 hdr-vfr.mkv prepared.mkv
+sne uv -m sparse prepared.mkv
+```
+
+For an even-sized BT.2020 PQ/HLG source on a system with FFmpeg and
+libzimg, the equivalent tone-map and frame-rate filters can also be
+applied manually. This example selects 30 fps.
+
+```sh
+ffmpeg -n -i hdr-vfr.mkv -map 0:v:0 -map '0:a?' \
+  -vf 'zscale=t=linear:npl=100,format=gbrpf32le,tonemap=mobius,zscale=p=bt709:t=bt709:m=bt709:r=limited,format=yuv420p,fps=30' \
+  -c:v libx264 -crf 12 -color_primaries bt709 -color_trc bt709 \
+  -colorspace bt709 -color_range tv -c:a copy prepared.mkv
+```
 
 ### Choose file size and encoding quality
 
@@ -221,6 +266,33 @@ the runtime root and inference GPU. The GPU UUID is available from
 root = "/path/to/video-runtimes"
 gpu = "GPU-<inference-device-uuid>"
 ```
+
+On Bolt WSL2, also set the top-level `codec_gpu` to the RTX UUID and
+use fixed PyTorch allocator segments for the GB300. Sparse Turbo shares
+the `turbo` allocator setting.
+
+```toml
+codec_gpu = "GPU-<codec-device-uuid>"
+
+[pytorch_alloc_conf]
+turbo = "expandable_segments:False"
+seedvr2 = "expandable_segments:False"
+ltx = "expandable_segments:False"
+```
+
+The runner passes `codec_gpu` to the runtime adapters as
+`SNE_CODEC_GPU_UUID`. Provision `encode_rtx` and `decode_rtx` adapters
+that read this variable into their `RTX_UUID` when selecting a GPU
+through the configuration. Volt's existing adapters supply their own UUID
+when `codec_gpu` is omitted. Each runtime defaults to
+`expandable_segments:True` unless configured separately.
+
+The optional top-level `sparse_ffmpeg` path selects a host FFmpeg
+executable with `hevc_nvenc` and `-split_encode_mode` support. Sparse
+Turbo can use both NVENC engines on a compatible codec GPU for 4K HEVC
+delivery. With the setting omitted, it uses the container's FFmpeg. The
+worker compiles its bundled motion-compensation kernel in job scratch
+space with the pinned image's C++ compiler and OpenMP.
 
 The optional `[paths]` table selects directories relative to `root`.
 The defaults below show the layout expected of a prepared runtime.

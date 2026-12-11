@@ -14,7 +14,7 @@ from sneeze.invariant import (
 
 
 class UpscaleVideo(InvariantAwareCommand):
-    """Upscale local videos with FlashVSR+ Turbo, SeedVR2 or LTX."""
+    """Upscale local videos with dense or sparse Turbo, SeedVR2 or LTX."""
 
     _usage_ = "%prog [options] INPUT [INPUT ...]"
     _description_ = (
@@ -22,8 +22,8 @@ class UpscaleVideo(InvariantAwareCommand):
         "(default 2×). Choose --scale or --target-size to change them. "
         "The CPU decoder handles non-square pixels and quarter-turn "
         "rotation. Save an HEVC MP4 by default (NVENC P6, HQ, QP 20). "
-        "To compare the input with "
-        "all three models, run 'sne uv -m all --compare input.mp4'."
+        "For motion-propagated Turbo detail, use '-m sparse'. "
+        "Use '-m all --compare' for an input/Turbo/SeedVR2/LTX preview."
     )
     _vargc_ = True
     _conf_ = False
@@ -35,8 +35,10 @@ class UpscaleVideo(InvariantAwareCommand):
         _arg = "-m/--model"
         _metavar = "MODEL"
         _help = (
-            "turbo (default), seedvr2 (standard 7B), ltx (LTX-2.5 22B "
-            "Refine Details), both (Turbo and SeedVR2), or all."
+            "turbo (default), sparse (sparse-turbo, motion-propagated "
+            "Turbo detail), seedvr2 (standard 7B), or ltx (LTX-2.5 22B "
+            "Refine Details). Choose 'both' for Turbo and SeedVR2, "
+            "or 'all' for Turbo, SeedVR2 and LTX."
         )
         _mandatory = False
 
@@ -117,8 +119,8 @@ class UpscaleVideo(InvariantAwareCommand):
         _help = (
             "auto (default), cpu, or nvenc. Auto prefers RTX NVENC for "
             "HEVC and AV1, falling back to software for unsupported "
-            "sizes. For lossless, auto prefers NVENC for Turbo and CPU "
-            "x264 for SeedVR2 and LTX."
+            "sizes. For lossless, auto prefers NVENC for dense and sparse "
+            "Turbo and CPU x264 for SeedVR2 and LTX."
         )
         _mandatory = False
 
@@ -158,7 +160,8 @@ class UpscaleVideo(InvariantAwareCommand):
             "Auto uses CPU. Turbo and SeedVR2 can use the codec GPU for "
             "8/10-bit 4:2:0 SDR AV1 with even stored dimensions, or "
             "tagged, upright, square-pixel limited-range "
-            "BT.709 H.264 8-bit 4:2:0 with left chroma. LTX requires CPU."
+            "BT.709 H.264 8-bit 4:2:0 with left chroma. Sparse and LTX "
+            "use CPU decoding."
         )
         _mandatory = False
 
@@ -232,7 +235,8 @@ class UpscaleVideo(InvariantAwareCommand):
         _arg = "--seed"
         _metavar = "N"
         _help = (
-            "Model random seed (Turbo default 1, SeedVR2 and LTX default 42)."
+            "Model random seed (dense and sparse Turbo default 1, "
+            "SeedVR2 and LTX default 42)."
         )
         _mandatory = False
 

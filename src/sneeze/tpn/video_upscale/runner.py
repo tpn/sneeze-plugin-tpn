@@ -92,7 +92,7 @@ def number(options, key, default, low, high=None):
 
 
 def settings(model, opts):
-    turbo = model == "turbo"
+    uses_turbo = model in ("turbo", "sparse")
     result = {
         "encoder": choice(opts, "encoder", "auto", ("auto", "cpu", "nvenc")),
         "decoder": choice(opts, "decoder", "auto", ("auto", "cpu", "nvdec")),
@@ -102,7 +102,7 @@ def settings(model, opts):
         "seed": number(
             opts,
             "seed",
-            1 if turbo else 42,
+            1 if uses_turbo else 42,
             0,
             2**32 - 1 - (1_000_000 if model == "seedvr2" else 0),
         ),
@@ -110,7 +110,9 @@ def settings(model, opts):
     codec = choice(opts, "codec", "hevc", ("hevc", "av1", "lossless"))
     result["codec"] = codec
     if result["encoder"] == "auto":
-        result["encoder"] = "nvenc" if turbo or codec != "lossless" else "cpu"
+        result["encoder"] = (
+            "nvenc" if uses_turbo or codec != "lossless" else "cpu"
+        )
     if codec == "lossless":
         if opts.get("qp") is not None or opts.get("preset") is not None:
             raise ValueError("--qp and --preset apply only to HEVC and AV1")
@@ -126,7 +128,9 @@ def settings(model, opts):
     if result["decoder"] == "auto":
         result["decoder"] = "cpu"
     shared_depth = number(opts, "lookahead", None, 0, 4)
-    if turbo:
+    if model == "sparse" and result["decoder"] != "cpu":
+        raise ValueError("Sparse Turbo requires --decoder auto or cpu")
+    if model == "turbo":
         if opts.get("live"):
             result["live"] = "1"
         input_mode = choice(
@@ -257,10 +261,17 @@ def plan(args, opts):
         "both": ("turbo", "seedvr2"),
         "all": ("turbo", "seedvr2", "ltx"),
     }
-    selected = choice(opts, "model", "turbo", (*groups["all"], *groups))
+    selected = choice(
+        opts,
+        "model",
+        "turbo",
+        (*groups["all"], "sparse", "sparse-turbo", *groups),
+    )
+    if selected == "sparse-turbo":
+        selected = "sparse"
     models = groups.get(selected, (selected,))
     if opts.get("live") and "turbo" not in models:
-        raise ValueError("--live requires Turbo among the selected models")
+        raise ValueError("--live requires Turbo (--model turbo, both or all)")
     size_settings, size_label = requested_size(opts)
     times = time_settings(opts.get("start_time"), opts.get("end_time"))
     time_suffix = ""
@@ -268,7 +279,7 @@ def plan(args, opts):
         time_suffix += f"-from-{times['start']}"
     if "end" in times:
         time_suffix += f"-to-{times['end']}"
-    if selected == "ltx" and opts.get("lookahead") is not None:
+    if selected in ("ltx", "sparse") and opts.get("lookahead") is not None:
         raise ValueError("--lookahead applies only to Turbo and SeedVR2")
     specific = {
         "turbo": (
@@ -385,7 +396,18 @@ def container_command(job, stage, name):
             raise ValueError(f"[paths].{key} must be relative to root")
         return root / path
 
-    base = asset(job.model, job.model)
+    runtime = "turbo" if job.model == "sparse" else job.model
+    allocator = INSTALLATION.get("pytorch_alloc_conf", {})
+    if not isinstance(allocator, dict):
+        raise ValueError(
+            f"Expected a [pytorch_alloc_conf] table in {CONFIG_PATH}"
+        )
+    alloc_conf = allocator.get(runtime, "expandable_segments:True")
+    if not isinstance(alloc_conf, str) or not alloc_conf.strip():
+        raise ValueError(
+            f"Invalid [pytorch_alloc_conf].{runtime} in {CONFIG_PATH}"
+        )
+    base = asset(runtime, runtime)
     ltx = job.model == "ltx"
     cache = base / "cache"
     if not cache.is_dir() or not (base / "models").is_dir():
@@ -405,7 +427,7 @@ def container_command(job, stage, name):
             imports.insert(0, codec_dir)
         cwd = str(base)
         image = LTX_IMAGE
-    elif job.model == "turbo":
+    elif runtime == "turbo":
         src = asset("flashvsr", "flashvsr/source")
         imports.extend(
             [src.parent / "pinned-deps", src, src / "operators/flashvsr_attn"]
@@ -437,11 +459,16 @@ def container_command(job, stage, name):
         "OMP_NUM_THREADS": "8",
         "PYTHONDONTWRITEBYTECODE": "1",
         "IMAGEIO_FFMPEG_EXE": "/usr/bin/ffmpeg",
-        "PYTORCH_ALLOC_CONF": "expandable_segments:True",
+        "PYTORCH_ALLOC_CONF": alloc_conf,
         "HOME": cache,
         "TRITON_CACHE_DIR": cache / "triton",
         "PYTHONPATH": os.pathsep.join(map(str, imports)),
     }
+    if "codec_gpu" in INSTALLATION:
+        codec_gpu = INSTALLATION["codec_gpu"]
+        if not isinstance(codec_gpu, str) or not codec_gpu.strip():
+            raise ValueError(f"Set the codec GPU UUID in {CONFIG_PATH}")
+        env["SNE_CODEC_GPU_UUID"] = codec_gpu
     if ltx:
         env.update(HF_HUB_OFFLINE="1", HF_HOME=cache / "huggingface")
     env.update({"VSR_" + k.upper(): v for k, v in job.settings.items()})
@@ -455,6 +482,19 @@ def container_command(job, stage, name):
             command += mount(codec_dir, codec_dir)
     else:
         command += mount(root, root)
+    if job.model == "sparse" and "sparse_ffmpeg" in INSTALLATION:
+        binary = INSTALLATION["sparse_ffmpeg"]
+        if (
+            not isinstance(binary, str)
+            or not Path(binary).is_absolute()
+            or not Path(binary).is_file()
+            or not os.access(binary, os.X_OK)
+        ):
+            raise ValueError(
+                "Set sparse_ffmpeg to an absolute executable file in "
+                f"{CONFIG_PATH}"
+            )
+        command += mount(binary, "/sparse-ffmpeg")
     command += mount(cache, cache, True)
     command += mount(WORKERS, "/worker") + mount(job.source, source)
     command += mount(stage, "/output", True)
@@ -679,6 +719,8 @@ def monitor(command, name, report, verbose):
                             "Input ",
                             "Verified ",
                             "Loading ",
+                            "Preparing ",
+                            "Sparse Turbo",
                             "Finalizing ",
                             "Audio stream copy failed",
                         )
