@@ -4,6 +4,7 @@
 
 import json
 import os
+import platform
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -207,7 +208,7 @@ def audio_seek(start):
     ]
 
 
-def audio_bounds(source, track, clip_start, clip_end):
+def audio_bounds(source, track, clip_start, clip_end, *, overlap_only=False):
     clock = Fraction(track["time_base"])
     first = track.get("start_pts")
     if first is not None:
@@ -221,7 +222,10 @@ def audio_bounds(source, track, clip_start, clip_end):
     # extra second distinguishes a cut track from a fully retained track.
     rate = int(track["sample_rate"])
     origin = ceil(clip_start * rate)
-    stop = ceil((clip_end + 1) * rate)
+    stop = ceil((clip_end if overlap_only else clip_end + 1) * rate)
+    crop = f"atrim=end_pts={stop}"
+    if overlap_only:
+        crop += f":start_pts={origin}"
     command = [
         "ffmpeg",
         "-v",
@@ -234,11 +238,12 @@ def audio_bounds(source, track, clip_start, clip_end):
         "-map",
         f"0:{track['index']}",
         "-af",
-        f"atrim=end_pts={stop},asetpts=PTS-({origin})",
+        f"{crop},asettb=1/sr,asetpts=PTS-({origin})",
         "-avoid_negative_ts",
         "disabled",
         "-c:a",
         "pcm_s16le",
+        *(["-frames:a", "1"] if overlap_only else []),
         "-f",
         "framecrc",
         "-",
@@ -258,18 +263,25 @@ def audio_bounds(source, track, clip_start, clip_end):
     return (first, last) if last is not None else (None, None)
 
 
-def clipped_audio_tracks(source, audio, start, duration, mode="auto"):
+def clipped_audio_tracks(
+    source, audio, start, duration, mode="auto", *, trim=True
+):
     if mode == "drop":
         return []
     selected = []
     end = start + duration
     for track in audio:
-        first, last = audio_bounds(source, track, start, end)
+        first, last = audio_bounds(
+            source, track, start, end, overlap_only=not trim and mode == "aac"
+        )
         if first is None:
             continue
         left, right = max(start, first), min(end, last)
         rate = int(track["sample_rate"])
         if ceil((left - first) * rate) >= ceil((right - first) * rate):
+            continue
+        if not trim:
+            selected.append(dict(track, clip_end=last))
             continue
         complete = start <= first and last <= end
         if not complete and mode == "copy":
@@ -385,10 +397,13 @@ def finalize_audio(
         cmd.extend(["-movie_timescale", "1000000"])
     for i, codec in enumerate(codecs):
         cmd.extend([f"-c:a:{i}", codec])
-        if trim and codec == "copy":
-            # Some MP4 demuxers omit the last packet's duration on delayed
-            # tracks. Keep the original track end across a lossless remux.
-            end = float(audio[i]["clip_end"] - start)
+        track = audio[i]
+        if codec == "copy" and "clip_end" in track and (
+            trim or "duration_ts" not in track
+        ):
+            # Delayed MP4 and Matroska tracks can omit the final packet's
+            # duration. Keep its decoded tail across a lossless remux.
+            end = float(min(duration, track["clip_end"] - start))
             packet_length = (
                 "if(gt(DURATION\\,0)\\,DURATION\\,"
                 f"if(gt(NEXT_PTS\\,PTS)\\,NEXT_PTS-PTS\\,{end:.9f}/TB-PTS))"
@@ -396,7 +411,10 @@ def finalize_audio(
             cmd.extend([f"-bsf:a:{i}", f"setts=duration={packet_length}"])
         if codec == "aac":
             cmd.extend([f"-b:a:{i}", "192k"])
-            track = audio[i]
+            if sys.platform == "win32" and platform.machine() == "ARM64":
+                # The Windows ARM64 FFmpeg n9.1 AAC encoder can stall on
+                # delayed audio at 192 kb/s with NMR and twoloop.
+                cmd.extend([f"-aac_coder:a:{i}", "fast"])
             # AAC decoding can yield padded samples after the last edit.
             # Bound audio on its original sample clock, even for full videos
             # whose first frame has a nonzero PTS.
@@ -412,7 +430,7 @@ def finalize_audio(
             # Represent a delayed first sample with silence on this clock.
             filters = (
                 f"atrim=start_pts={left}:end_pts={right},"
-                f"asetpts=PTS-({left}),aresample=first_pts=0"
+                f"asettb=1/sr,asetpts=PTS-({left}),aresample=first_pts=0"
             )
             cmd.extend([f"-filter:a:{i}", filters])
     subprocess.run(
@@ -481,10 +499,9 @@ def main(model, source):
     )
     audio = [t for t in tracks if t["codec_type"] == "audio"]
     audio_mode = os.environ.get("VSR_AUDIO", "auto")
-    if trim and audio_mode != "drop":
-        audio = clipped_audio_tracks(
-            source, audio, first_pts, count / rate, mode=audio_mode
-        )
+    audio = clipped_audio_tracks(
+        source, audio, first_pts, count / rate, mode=audio_mode, trim=trim
+    )
     codecs = audio_plan(source, audio, audio_mode, trim=trim)
     encoder_args = (
         os.environ.get("VSR_ENCODER", "cpu"),
