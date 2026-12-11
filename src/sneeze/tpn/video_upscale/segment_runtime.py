@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 @contextmanager
-def native_client(command, errors):
+def native_client(command, errors, env=None):
     with subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
@@ -21,6 +21,7 @@ def native_client(command, errors):
         stderr=errors,
         text=True,
         errors="replace",
+        env=env,
     ) as proc:
         try:
             yield proc
@@ -50,19 +51,42 @@ class SegmentRuntime:
             (self._work if self._native else Path("/output")) / filename
         )
 
-    def _client(self, tool, args, errors):
+    def _client(self, tool, args, errors, nvenc):
         if tool not in self._tools:
             raise ValueError(f"Unknown media tool: {tool}")
+        codec_gpu = None
+        if nvenc and sys.platform.startswith("linux"):
+            from .runner import CONFIG_PATH, INSTALLATION
+
+            codec_gpu = INSTALLATION.get("codec_gpu")
+            if codec_gpu is not None and (
+                not isinstance(codec_gpu, str) or not codec_gpu.strip()
+            ):
+                raise ValueError(f"Set the codec GPU UUID in {CONFIG_PATH}")
         if self._native:
-            return native_client([self._tools[tool], *args], errors)
+            env = (
+                dict(os.environ, CUDA_VISIBLE_DEVICES=codec_gpu)
+                if codec_gpu
+                else None
+            )
+            return native_client([self._tools[tool], *args], errors, env)
 
         if not sys.platform.startswith("linux") or not shutil.which("docker"):
             raise RuntimeError("Install ffmpeg and ffprobe on PATH")
-        # Reuse the upscaler's pinned FFmpeg and interrupt-safe Docker
-        # lifecycle. No GPU, model, or model-specific mounts are needed.
+        # Only the hardware encoding calls need access to a GPU.
         from .runner import DOCKER, IMAGE, mount, worker_client
 
         name = f"sne-segment-{uuid.uuid4().hex}"
+        gpu_args = []
+        if nvenc:
+            gpu_args = [
+                "--gpus",
+                f"device={codec_gpu}" if codec_gpu else "all",
+                "-e",
+                "NVIDIA_DRIVER_CAPABILITIES=compute,video,utility",
+            ]
+            if codec_gpu:
+                gpu_args += ["-e", f"CUDA_VISIBLE_DEVICES={codec_gpu}"]
         command = [
             *DOCKER,
             "run",
@@ -70,6 +94,7 @@ class SegmentRuntime:
             "--pull=never",
             "--init",
             "--network=none",
+            *gpu_args,
             "--name",
             name,
             "--user",
@@ -83,10 +108,10 @@ class SegmentRuntime:
         ]
         return worker_client(command, name, stderr=errors)
 
-    def run(self, tool, args, *, on_line=None):
+    def run(self, tool, args, *, on_line=None, nvenc=False):
         """Return stdout, or stream its lines to on_line for long encodes."""
         with tempfile.TemporaryFile() as errors:
-            with self._client(tool, args, errors) as proc:
+            with self._client(tool, args, errors, nvenc) as proc:
                 if on_line is None:
                     output = proc.stdout.read()
                 else:

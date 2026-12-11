@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Trent Nelson
 # SPDX-License-Identifier: Apache-2.0
 
-"""Sneeze commands for local video upscaling and segment extraction."""
+"""Sneeze commands for local video upscaling, conversion and extraction."""
 
 from sneeze.command import CommandError
 from sneeze.commandinvariant import InvariantAwareCommand
@@ -21,7 +21,8 @@ class UpscaleVideo(InvariantAwareCommand):
         "Upscale the displayed dimensions of each CFR SDR input "
         "(default 2×). Choose --scale or --target-size to change them. "
         "The CPU decoder handles non-square pixels and quarter-turn "
-        "rotation. Save an HEVC MP4 by default (NVENC P6, HQ, QP 20). "
+        "rotation. Use 'sne prepare-video' for HDR or variable-rate "
+        "input. Save an HEVC MP4 by default (NVENC P6, HQ, QP 20). "
         "For motion-propagated Turbo detail, use '-m sparse'. "
         "Use '-m all --compare' for an input/Turbo/SeedVR2/LTX preview."
     )
@@ -377,6 +378,92 @@ class ExtractSegment(InvariantAwareCommand):
             )
         except KeyboardInterrupt:
             print("\nExtraction cancelled.", file=self.estream, flush=True)
+            raise SystemExit(130) from None
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise CommandError(str(exc)) from exc
+
+
+class PrepareVideo(InvariantAwareCommand):
+    """Convert a local video to an Afterglass-compatible H.264 MP4."""
+
+    _usage_ = "%prog [options] INPUT"
+    _description_ = (
+        "Prepare an H.264 MP4 for Afterglass or 'sne uv --decoder nvdec'. "
+        "Convert to progressive, square-pixel, limited-range BT.709 SDR "
+        "at a constant rate up to 60 fps. Tone-map PQ/HLG and encode "
+        "the first audio track as AAC. The whole file is used by default."
+    )
+    _argc_ = 1
+    _conf_ = False
+    _log_level_ = False
+
+    class OutputArg(StringInvariant):
+        _arg = "-o/--output"
+        _metavar = "FILE"
+        _help = (
+            "Output MP4. Defaults to INPUT-compatible.mp4 beside the "
+            "source, with the time range appended for a trimmed clip."
+        )
+        _mandatory = False
+
+    class StartArg(StringInvariant):
+        _arg = "--start"
+        _metavar = "TIME"
+        _help = "Start at seconds, M:SS or H:MM:SS (default 0)."
+        _mandatory = False
+
+    class EndArg(StringInvariant):
+        _arg = "--end"
+        _metavar = "TIME|+DURATION"
+        _help = "Stop at this time, or after +DURATION (default EOF)."
+        _mandatory = False
+
+    class EncoderArg(StringInvariant):
+        _arg = "--encoder"
+        _metavar = "MODE"
+        _help = (
+            "auto (default) prefers NVENC with a software fallback. "
+            "Choose nvenc to require the GPU or cpu to use libx264."
+        )
+        _mandatory = False
+
+    class ForceArg(BoolInvariant):
+        _arg = "-f/--force"
+        _help = "Replace an existing output after successful verification."
+        _mandatory = False
+        _default = None
+
+    def run(self):
+        from .compatible import convert_compatible
+        from .segment_options import segment_times, video_paths
+
+        try:
+            encoder = self.options.get("encoder") or "auto"
+            if encoder not in ("auto", "cpu", "nvenc"):
+                raise ValueError("--encoder must be auto, cpu or nvenc.")
+            start, end = "0", None
+            suffix = "-compatible"
+            if any(self.options.get(k) is not None for k in ("start", "end")):
+                start, end, _ = segment_times(
+                    self.options.get("start"), self.options.get("end")
+                )
+                stop = f"{end}s" if end is not None else "end"
+                suffix += f"-{start}s-{stop}"
+            source, destination, force = video_paths(
+                self.args[0], self.options, suffix
+            )
+            convert_compatible(
+                source,
+                destination,
+                start,
+                end,
+                encoder,
+                force,
+                self.ostream,
+                self.estream,
+            )
+        except KeyboardInterrupt:
+            print("\nConversion cancelled.", file=self.estream, flush=True)
             raise SystemExit(130) from None
         except (ValueError, OSError, RuntimeError) as exc:
             raise CommandError(str(exc)) from exc

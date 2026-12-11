@@ -36,6 +36,35 @@ copied clip slightly past that end. The filenames distinguish a duration
 Use `-o FILE.mp4` to choose a filename and `--force` to replace an existing
 output on success. Ctrl-C discards the partial extraction.
 
+## Prepare an Afterglass-compatible H.264 video
+
+Use `sne prepare-video` (alias `sne pv`) to make the H.264 input used
+by Afterglass and the `sne uv --decoder nvdec` path. For example, prepare
+one minute starting at 1:17 and upscale the resulting clip with dense Turbo:
+
+```sh
+sne pv --start 1:17 --end +60 -o clip-h264.mp4 input.mov
+sne uv -m turbo --lookahead 2 --decoder nvdec -o clip-2x.mp4 clip-h264.mp4
+```
+
+For a whole file, `sne pv input.mov` writes `input-compatible.mp4` beside
+the source. The preset selects the first video other than cover art and
+encodes the first audio track as AAC at 192 kb/s when it overlaps the
+selected range. It bakes in rotation
+and pixel aspect ratio, deinterlaces interlaced footage, and converts to
+8-bit limited-range BT.709 SDR with left-sited 4:2:0 chroma. PQ and HLG
+are tone-mapped. The output uses a constant frame rate capped at 60 fps.
+The picture fits within a 4096-pixel long edge, with padding for even
+dimensions and a minimum encoded frame of 192×128.
+
+The default encoder prefers NVIDIA H.264 NVENC (P5, HQ, CQ 19) and
+falls back to libx264 (CRF 19). Use `--encoder nvenc` to require NVENC
+or `--encoder cpu` to select software. Use `--force` to replace an
+existing output after verification. The command uses FFmpeg and FFprobe
+on `PATH` (FFmpeg needs `zscale`, `tonemap` and the selected encoder).
+On a configured Bolt WSL2 installation it can use the upscaler's local
+Docker image when the host tools are absent.
+
 ## Local video upscaling
 
 `sne upscale-video` (alias `sne uv`) restores a local constant-frame-rate
