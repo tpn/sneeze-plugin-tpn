@@ -39,7 +39,7 @@ def site(tmp_path):
     return path, data
 
 
-def cli(path, *args, input=None, error=False, cwd=None):
+def cli_command(path, *args, cwd=None):
     """Use the staged Sneeze executable when supplied by the wheel test."""
     executable = os.environ.get("SNE_LLM_TEST_EXECUTABLE")
     prefix = (
@@ -56,20 +56,26 @@ def cli(path, *args, input=None, error=False, cwd=None):
     if executable:
         environment.pop("PYTHONPATH", None)
         environment["XDG_STATE_HOME"] = str(path.parent / "private-state")
-    result = subprocess.run(
-        [*prefix, *args, "--host-config", str(path), "--json"],
-        capture_output=True,
-        text=True,
-        input=input,
-        timeout=60,
-        cwd=cwd or (path.parent if executable else None),
-        env={
+    return {
+        "args": [*prefix, *args, "--host-config", str(path), "--json"],
+        "cwd": cwd or (path.parent if executable else None),
+        "env": {
             **environment,
             "HF_HOME": str(path.parent / "hf"),
             "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
             "NO_PROXY": "127.0.0.1",
             "no_proxy": "127.0.0.1",
         },
+    }
+
+
+def cli(path, *args, input=None, error=False, cwd=None):
+    result = subprocess.run(
+        **cli_command(path, *args, cwd=cwd),
+        capture_output=True,
+        text=True,
+        input=input,
+        timeout=60,
     )
     if error:
         assert result.returncode != 0, result.stdout
@@ -163,7 +169,7 @@ def test_site_model_uses_authoritative_path(site, explicit):
 
 
 @contextmanager
-def disposable_hub(*, interrupt=True):
+def disposable_hub(*, interrupt=True, on_interrupt=None):
     """Serve tiny pinned Hub files and interrupt the first weight download."""
     files = {
         "config.json": b'{"model_type":"toy"}',
@@ -215,6 +221,9 @@ def disposable_hub(*, interrupt=True):
                         and name == "model.safetensors"
                         and gets[name] == 1
                     ):
+                        if on_interrupt:
+                            on_interrupt()
+                            return
                         self.send_error(
                             403, "simulated transfer interruption"
                         )
@@ -289,6 +298,44 @@ def test_installed_hub_round_trip_and_resume(site):
         # Unregistration retains even a managed download.
         cli(config, "unregister", mid)
         assert file.is_file()
+
+
+def test_resume_owns_shard_finished_before_process_was_killed(site):
+    config, data = site
+    reached = threading.Event()
+    release = threading.Event()
+
+    def pause_second_transfer():
+        reached.set()
+        release.wait(30)
+
+    with disposable_hub(on_interrupt=pause_second_transfer) as (
+        endpoint, files, gets
+    ):
+        data["hub_endpoint"] = endpoint
+        data["models"]["toy"] = {
+            "repo": "fixture/toy",
+            "revision": REVISION,
+            "manifest": {k: {"size": len(v)} for k, v in files.items()},
+        }
+        config.write_text(json.dumps(data))
+        with subprocess.Popen(**cli_command(config, "fetch", "toy")) as child:
+            try:
+                assert reached.wait(30), "second transfer never started"
+            finally:
+                child.kill()
+                child.wait(timeout=10)
+                release.set()
+        resumed = cli(config, "fetch", "toy")
+        assert resumed["pending"] == ["model.safetensors"]
+        assert gets["config.json"] == 1
+        path = Path(resumed["path"])
+        note = path / "operator-note.txt"
+        note.write_text("keep")
+        cli(config, "purge", "toy", "--apply")
+        assert all(not (path / name).is_symlink() for name in files)
+        assert all(not (path / name).exists() for name in files)
+        assert note.read_text() == "keep"
 
 
 def test_custom_download_keeps_ownership_across_purge(site):

@@ -514,19 +514,14 @@ def fetch(store, mid, model, dry_run=False):
                     f"Cannot replace an unowned file: {name}",
                 )
 
-    # An interrupted acquisition must not turn its partial snapshot into
-    # an unowned preexisting download on retry.
-    def save():
-        if managed:
-            record = _paths_record(path, pending)
-            record["files"] = previous.get("files", {}) | record["files"]
-        else:
-            record = {"path": str(path), "managed": False}
-        record["manifest"] = manifest
-        with store.transaction() as reg:
-            reg["downloads"][mid] = record
-
-    save()
+    if managed:
+        record = _paths_record(path, ())
+        record["files"] = previous.get("files", {})
+    else:
+        record = {"path": str(path), "managed": False}
+    record["manifest"] = manifest
+    with store.transaction() as reg:
+        reg["downloads"][mid] = record
     hub = _hub()
     try:
         for i, name in enumerate(pending, 1):
@@ -549,6 +544,11 @@ def fetch(store, mid, model, dry_run=False):
                     "unexpected_cache",
                     "Hub returned a different snapshot path",
                 )
+            if managed:
+                # Commit this file before starting the next transfer.
+                fingerprint = _fingerprint((path / name).lstat())
+                with store.transaction() as reg:
+                    reg["downloads"][mid]["files"][name] = fingerprint
     except LlmError:
         raise
     except Exception as exc:
@@ -557,8 +557,6 @@ def fetch(store, mid, model, dry_run=False):
             f"Retry fetch to resume {mid}",
             **_http_details(exc),
         ) from exc
-    finally:
-        save()
     checked = inspect_weights(path, manifest)
     if not checked["complete"]:
         raise LlmError(
