@@ -213,6 +213,35 @@ def test_hdr_is_tone_mapped_before_encoding(tmp_path, prepare, transfer):
     assert max(abs(left - 100), abs(right - 150)) > 8
 
 
+def test_whole_file_with_empty_first_audio_track(tmp_path, prepare):
+    source, dest = tmp_path / "empty-audio.mkv", tmp_path / "ready.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=192x128:r=5:d=1",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=48000:cl=mono:d=1",
+        "-af",
+        "aselect=0",
+        "-c:v",
+        "ffv1",
+        "-c:a",
+        "pcm_s16le",
+        source,
+    )
+    assert [s["codec_name"] for s in media.streams(source)] == [
+        "ffv1", "pcm_s16le"
+    ]
+    assert ffmpeg("-i", source, "-map", "0:a:0", "-f", "s16le", "-") == b""
+    prepare(source, dest)
+    tracks, _, count = verify_upscale_input(dest)
+    assert [s["codec_name"] for s in tracks] == ["h264"]
+    assert count == 5
+
+
 def test_failed_conversion_keeps_existing_output(tmp_path, prepare):
     source, dest = tmp_path / "audio.wav", tmp_path / "ready.mp4"
     ffmpeg("-f", "lavfi", "-i", "sine=duration=0.1", source)

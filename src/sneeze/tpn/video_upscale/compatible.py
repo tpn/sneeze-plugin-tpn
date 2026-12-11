@@ -96,11 +96,8 @@ def first_video_time(runtime, start, end, video_index):
 
 
 def audio_in_clip(runtime, start, end):
-    if not Decimal(start) and end is None:
-        return True
-    # A stream's duration need not cover the selected interval. Test for
-    # one decoded audio frame on the same clock as the encode, before the
-    # output resampler pads a staggered start. Works without track metadata.
+    # Even a whole file can declare an empty audio track. Look for a
+    # decoded frame before the output resampler pads a staggered start.
     samples = runtime.run(
         "ffmpeg",
         [
