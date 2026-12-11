@@ -180,7 +180,9 @@ def test_hdr_is_tone_mapped_before_encoding(tmp_path, prepare, transfer):
         "lavfi",
         "-i",
         "nullsrc=s=194x130:r=5:d=0.4,format=yuv444p10le,"
-        "geq=lum='if(lt(X,W/2),400,600)':cb=512:cr=512,crop=193:129",
+        "geq=lum='if(lt(X,W/2),400,600)':cb=512:cr=512,crop=193:129,"
+        f"setparams=range=limited:color_primaries=bt2020:color_trc={transfer}"
+        ":colorspace=bt2020nc",
         "-c:v",
         "ffv1",
         "-color_range",
@@ -193,6 +195,9 @@ def test_hdr_is_tone_mapped_before_encoding(tmp_path, prepare, transfer):
         "bt2020nc",
         source,
     )
+    source_video = media.video(media.streams(source))
+    assert source_video["color_transfer"] == transfer
+    assert source_video["color_primaries"] == "bt2020"
     prepare(source, dest)
     _, video, count = verify_upscale_input(dest)
     assert (video["width"], video["height"], count) == (194, 130, 2)
