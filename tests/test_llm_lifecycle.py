@@ -229,6 +229,10 @@ def test_failed_auth_and_orphan_cleanup(host):
         error="readiness_timeout",
     )
     assert run("status")["active"] is None
+    deferred = ["--readiness-timeout", "0.5", "--", "--deny-auth"]
+    run("start", "--no-wait", *deferred)
+    run("start", *deferred, error="readiness_timeout")
+    assert run("status")["active"] is None
     run("start", "--", "--orphan-launch", error="launch_failed")
     pid = int((path / "launches.child").read_text())
     stat = Path(f"/proc/{pid}/stat")
@@ -262,6 +266,52 @@ def test_file_credential_override(host):
     assert result["ready"]
     assert result["state"]["credential"] == {"file": str(keyfile)}
     assert "different-for-this-launch" not in json.dumps(result)
+    run("stop")
+    keyfile.unlink()
+    diagnostics = run("logs")
+    assert Path(diagnostics["log_file"]).is_file()
+    assert "different-for-this-launch" not in json.dumps(diagnostics)
+
+
+def test_show_without_a_unique_launch_and_export(host):
+    run, path = host
+    config = path / "host.json"
+    site = json.loads(config.read_text())
+    site["profiles"]["alpha-second"] = dict(site["profiles"]["alpha-cpu"])
+    site["profiles"]["alpha-second"]["engine_argv"] = [
+        "--api-key",
+        "fixture-value",
+    ]
+    config.write_text(json.dumps(site))
+    assert "effective" not in run("show", "alpha")
+    assert "effective" in run("show", "alpha", "--profile", "alpha-cpu")
+    assert "fixture-value" not in json.dumps(run("export", "alpha"))
+    site["slots"]["extra"] = {"default": "beta-cpu"}
+    config.write_text(json.dumps(site))
+    try:
+        assert "effective" not in run("show", "beta")
+        run("show", "beta", "--slot", "missing", error="unknown_slot")
+    finally:
+        site["default_slot"] = "cpu"
+        config.write_text(json.dumps(site))
+
+
+def test_profile_native_listener_and_served_alias(host):
+    run, path = host
+    config = path / "host.json"
+    site = json.loads(config.read_text())
+    site["settings"]["endpoint"] = "http://127.0.0.1:10001/v1"
+    site["profiles"]["alpha-cpu"]["engine_argv"] = [
+        "--port=10002",
+        "--served-model-name",
+        "from-profile",
+    ]
+    config.write_text(json.dumps(site))
+    plan = run("show", "alpha")["effective"]
+    assert plan["endpoint"] == "http://127.0.0.1:10002/v1"
+    assert plan["served_alias"] == "from-profile"
+    plan = run("show", "alpha", "--", "--port", "10003")["effective"]
+    assert plan["endpoint"] == "http://127.0.0.1:10003/v1"
 
 
 def test_slots_are_independent(host):
@@ -272,6 +322,9 @@ def test_slots_are_independent(host):
         sock.bind(("127.0.0.1", 0))
         second_port = sock.getsockname()[1]
     data["default_slot"] = "cpu"
+    data["settings"]["endpoint"] = (
+        f"http://127.0.0.1:{data['settings']['port']}/v1"
+    )
     data["slots"]["second"] = {
         "default": "beta-cpu",
         "settings": {"port": second_port},
@@ -414,3 +467,79 @@ def test_single_file_adapter_and_endpoint_defaults(host):
     assert plan["served_alias"] == "alpha"
     assert run("start")["ready"]
     assert run("stop")["changed"]
+
+
+def test_switch_replaces_same_deferred_profile_after_leader_exits(host):
+    import signal
+    import time
+
+    from sneeze.tpn.llm.adapters import process_identity
+
+    run, path = host
+    args = ("--no-wait", "--", "--orphan-launch", "--hold-leader")
+    first = run("start", *args)["state"]["identity"]
+    child_file = path / "launches.child"
+    deadline = time.monotonic() + 5
+    while not child_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    original_child = int(child_file.read_text())
+    os.kill(first["pid"], signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if run("status")["active"]["identity"].get("exited"):
+            break
+    else:
+        pytest.fail("the exited leader's surviving worker was not observed")
+    assert process_identity(original_child)
+    replacement = run("switch", "alpha-cpu", *args)
+    assert replacement["changed"]
+    assert replacement["state"]["identity"]["pid"] != first["pid"]
+    assert process_identity(original_child) is None
+
+
+def test_early_leader_exit_cleans_up_child_before_pid_is_reaped(
+    host, monkeypatch, capsys
+):
+    import time
+
+    from sneeze.tpn.llm import adapters, cli
+
+    _, path = host
+    marker = path / "launches.child"
+    actual_identity = adapters.process_identity
+
+    def observe_after_exit(pid):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if marker.exists() and actual_identity(pid) is None:
+                return None
+            time.sleep(0.02)
+        pytest.fail("the test launch did not fork and exit")
+
+    monkeypatch.setattr(adapters, "process_identity", observe_after_exit)
+    with pytest.raises(SystemExit):
+        cli.main(["start", "--json", "--", "--orphan-launch"])
+    assert "launch_failed" in capsys.readouterr().err
+    child = int(marker.read_text())
+    deadline = time.monotonic() + 2
+    while actual_identity(child) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert actual_identity(child) is None
+
+
+def test_interrupting_readiness_keeps_preexisting_deferred_job(
+    host, monkeypatch
+):
+    from sneeze.tpn.llm import cli, lifecycle
+
+    run, _ = host
+    first = run("start", "--no-wait")["state"]["identity"]
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(lifecycle, "_wait", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["start"])
+    assert run("status")["active"]["identity"] == first
+    assert run("wait")["ready"]

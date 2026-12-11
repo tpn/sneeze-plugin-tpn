@@ -313,21 +313,18 @@ def _endpoint(values, sources):
             "Use an HTTP(S) endpoint without embedded credentials or "
             "query parameters",
         )
-    if values.get("endpoint") and any(
-        sources[key] in {"cli", "native"} for key in ("listener", "port")
-    ):
-        target = (
-            host
-            if sources["listener"] in {"cli", "native"}
-            else parsed.hostname
-        )
+    if values.get("endpoint"):
+        order = ("built-in", "host", "slot", "profile", "cli", "native")
+        endpoint_rank = order.index(sources["endpoint"])
+        override_host = order.index(sources["listener"]) > endpoint_rank
+        port_source = sources["port"].removesuffix(" endpoint")
+        override_port = order.index(port_source) > endpoint_rank
+        if not (override_host or override_port):
+            return url.rstrip("/")
+        target = host if override_host else parsed.hostname
         if ":" in target and not target.startswith("["):
             target = f"[{target}]"
-        port = (
-            values["port"]
-            if sources["port"] in {"cli", "native"}
-            else parsed.port
-        )
+        port = values["port"] if override_port else parsed.port
         url = parsed._replace(
             netloc=target if port is None else f"{target}:{port}"
         ).geturl()
@@ -417,28 +414,33 @@ def effective_plan(store, args):
     file_native = _argv_file(getattr(args, "engine_argv_file", None))
     tail = _argv(getattr(args, "native_argv", []) or [], "native_argv")
     native_cli = file_native + tail
-    for index, token in enumerate(native_cli):
+    native = profile_native + native_cli
+    native_values = {}
+    for index, token in enumerate(native):
         name, sep, raw = token.partition("=")
         if key := NATIVE_FLAGS.get(name):
             if not sep:
-                if index + 1 >= len(native_cli):
+                if index + 1 >= len(native):
                     raise LlmError(
                         "invalid_argv", f"Native {name} requires a value"
                     )
-                raw = native_cli[index + 1]
+                raw = native[index + 1]
             try:
                 typed = SETTING_TYPES[key](raw)
             except ValueError as exc:
                 raise LlmError(
                     "invalid_argv", f"Invalid native {name} value"
                 ) from exc
-            if sources.get(key) == "cli" and values[key] != typed:
-                raise LlmError(
-                    "option_conflict",
-                    f"Native {name} conflicts with --{key.replace('_', '-')}",
-                )
-            if sources.get(key) != "cli":
-                values[key], sources[key] = typed, "native"
+            origin = "profile" if index < len(profile_native) else "native"
+            native_values[key] = (typed, origin, name)
+    for key, (typed, origin, name) in native_values.items():
+        if sources.get(key) == "cli" and values[key] != typed:
+            raise LlmError(
+                "option_conflict",
+                f"Native {name} conflicts with --{key.replace('_', '-')}",
+            )
+        if sources.get(key) != "cli":
+            values[key], sources[key] = typed, origin
     if values.get("endpoint") and sources["port"] == "built-in":
         parsed = urlsplit(values["endpoint"])
         values["port"] = (
@@ -842,6 +844,8 @@ def _start(store, command, args, slot, state):
                 store, Namespace(slot=slot, selector=state["profile_id"])
             )
             identical = _fingerprint(store, canonical) == signature
+    if state and state["identity"].get("exited"):
+        identical = False
     if state and not identical:
         if command == "start":
             raise LlmError(
@@ -884,8 +888,12 @@ def _start(store, command, args, slot, state):
         state["identity"] = _wait(
             store, plan, state, plan["values"]["readiness_timeout"]
         )
-    except BaseException:
-        if not identical:
+    except BaseException as exc:
+        if not identical or (
+            state.get("validated") is False
+            and isinstance(exc, LlmError)
+            and exc.code in {"readiness_timeout", "launch_failed"}
+        ):
             _stop(store, slot, state)
         raise
     if not state.get("validated"):
@@ -985,8 +993,23 @@ def run(command, args, store):
                     "invalid_option", "Line count must be positive"
                 )
             adapter = adapter_for(store, current["adapter"])
+            try:
+                secret = credential_value(current.get("credential"))
+            except LlmError as exc:
+                if exc.code != "missing_credential":
+                    raise
+                # The log can contain the bare credential without a label.
+                # Keep it on disk when exact redaction is no longer possible.
+                log_file = current["identity"].get("log")
+                if not log_file:
+                    raise
+                return {
+                    "slot": slot,
+                    "log_file": log_file,
+                    "logs": "Inspect the private log file locally, or "
+                    "restore the credential reference for redacted output.",
+                }
             logs = adapter.logs(slot, current["identity"], args.lines)
-            secret = credential_value(current.get("credential"))
             if secret:
                 logs = logs.replace(secret, "[redacted]")
             return {"slot": slot, "logs": logs}

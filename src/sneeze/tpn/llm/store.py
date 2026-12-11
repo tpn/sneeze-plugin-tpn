@@ -228,6 +228,18 @@ class Store:
         """Resolve a host path relative to its config file, expanding ~."""
         return (self.path.parent / Path(value).expanduser()).resolve()
 
+    def model_path(self, definition):
+        """Resolve a declared directory or the model's pinned Hub snapshot."""
+        from .acquisition import cache_path
+
+        if definition.get("path"):
+            return self.local_path(definition["path"])
+        if definition.get("repo") and definition.get("revision"):
+            return cache_path(
+                self, definition["repo"], definition["revision"]
+            ).resolve()
+        return None
+
     @property
     def registry(self):
         """Read the latest registry snapshot."""
@@ -268,12 +280,19 @@ class Store:
         ).items():
             model = definition.copy()
             download = reg["downloads"].get(mid, {})
+            path = self.model_path(definition)
+            if (
+                mid in self.config["models"]
+                and path
+                and download.get("path") != str(path)
+            ):
+                download = {}
             if download.get("manifest"):
                 model.setdefault("manifest", download["manifest"])
             if download.get("path"):
-                model["path"] = download["path"]
-            if model.get("path"):
-                model["path"] = str(self.local_path(model["path"]))
+                path = self.local_path(download["path"])
+            if path:
+                model["path"] = str(path)
             result[mid] = model
         return result
 

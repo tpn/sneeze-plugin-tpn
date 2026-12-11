@@ -312,7 +312,13 @@ class ExternalAdapter:
             )
         identity = process_identity(proc.pid)
         if not identity:
-            proc.poll()
+            # The unreaped child still reserves its PID as our session ID.
+            # Stop any workers it forked before releasing that reservation.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
             raise LlmError(
                 "launch_failed", "External program exited during launch"
             )

@@ -142,11 +142,14 @@ def request(plan, args, store):
 
 
 def _pi(folder, state, template, plan, args):
+    settings = {"defaultProjectTrust": "ask"}
     if template:
         providers = _load(template)["providers"]
         provider = next(iter(providers.values()))
         model = provider["models"][0]
-        settings = _load(Path(template).with_name("settings.json"))
+        settings_file = Path(template).with_name("settings.json")
+        if settings_file.is_file():
+            settings = _load(settings_file)
     else:
         model = {
             "input": ["text"],
@@ -168,7 +171,6 @@ def _pi(folder, state, template, plan, args):
             },
         }
         provider = {"api": "openai-completions"}
-        settings = {"defaultProjectTrust": "ask"}
     alias = plan["served_alias"]
     model.update(id=alias, name=alias)
     if plan["values"].get("context"):

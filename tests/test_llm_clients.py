@@ -209,6 +209,25 @@ def test_wheel_session_settings_and_passthrough(tmp_path):
                 assert model["limit"] == {"context": 8192, "output": 512}
                 assert model["options"]["temperature"] == 0.3
             assert "probe-key" not in json.dumps(config)
+        # Only the provider template is required for a pi session.
+        template = tmp_path / "pi-models.json"
+        template.write_text(
+            json.dumps(
+                {
+                    "providers": {
+                        "example": {"models": [{"label": "template"}]}
+                    }
+                }
+            )
+        )
+        host_file = tmp_path / "host.json"
+        site = json.loads(host_file.read_text())
+        site["models"]["alpha"]["clients"] = {"pi": template.name}
+        host_file.write_text(json.dumps(site))
+        _, config, _ = json.loads(invoke("client", "pi"))
+        assert (
+            config["providers"]["local"]["models"][0]["label"] == "template"
+        )
     finally:
         invoke("stop")
     assert json.loads(invoke("status"))["active"] is None
