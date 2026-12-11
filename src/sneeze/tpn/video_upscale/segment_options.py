@@ -43,19 +43,26 @@ def segment_options(args, options):
     codec = codec or "h264"
     if codec not in ("h264", "hevc", "copy"):
         raise ValueError("--codec must be h264, hevc or copy.")
-    source = Path(args[0]).expanduser().resolve()
+    stop = f"{end}s" if end is not None else "end"
+    if codec == "copy" and duration is not None:
+        stop = f"plus{duration}s"
+    suffix = "" if codec == "h264" else f"-{codec}"
+    source, destination, force = video_paths(
+        args[0], options, f"-segment-{start}s-{stop}{suffix}"
+    )
+    return source, destination, start, end, codec, force
+
+
+def video_paths(input_path, options, suffix):
+    """Resolve a readable source and a safe destination for an MP4 job."""
+    source = Path(input_path).expanduser().resolve()
     if not source.is_file() or not os.access(source, os.R_OK):
         raise ValueError(f"Missing or unreadable input: {source}")
 
     if options.get("output"):
         destination = Path(options["output"]).expanduser()
     else:
-        stop = f"{end}s" if end is not None else "end"
-        if codec == "copy" and duration is not None:
-            stop = f"plus{duration}s"
-        suffix = "" if codec == "h264" else f"-{codec}"
-        name = f"{source.stem}-segment-{start}s-{stop}{suffix}.mp4"
-        destination = source.with_name(name)
+        destination = source.with_name(f"{source.stem}{suffix}.mp4")
     destination = destination.parent.resolve() / destination.name
     if destination.suffix.lower() != ".mp4":
         raise ValueError(f"Output must have a .mp4 extension: {destination}")
@@ -71,4 +78,4 @@ def segment_options(args, options):
             raise ValueError(f"Output must be a regular file: {destination}")
         if not force:
             raise ValueError(f"Output exists: {destination}. Use --force.")
-    return source, destination, start, end, codec, force
+    return source, destination, force
