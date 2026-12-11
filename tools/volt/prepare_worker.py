@@ -46,9 +46,9 @@ def hdr_filters(info, width, height, fmt):
     transfer = info.get("color_transfer")
     primaries = info.get("color_primaries")
     matrix = info.get("color_space")
-    if primaries in (None, "unknown"):
+    if primaries in (None, "", "unknown", "unspecified"):
         primaries = "bt2020"
-    if matrix in (None, "unknown"):
+    if matrix in (None, "", "unknown", "unspecified"):
         matrix = "bt2020nc"
     if primaries != "bt2020" or matrix not in ("bt2020nc", "bt2020c"):
         raise ValueError(
@@ -56,7 +56,7 @@ def hdr_filters(info, width, height, fmt):
             "check the source color tags"
         )
     src_range = input_color(info)[3]
-    if transfer in (None, "unknown"):
+    if transfer in (None, "", "unknown", "unspecified"):
         raise ValueError(
             "BT.2020 source needs a specified PQ, HLG or SDR "
             "transfer characteristic for --tonemap"
@@ -73,9 +73,14 @@ def hdr_filters(info, width, height, fmt):
         f":rin={'full' if src_range == 'pc' else 'limited'}"
     )
     if transfer in HDR_TRANSFERS:
+        if matrix == "bt2020c":
+            raise ValueError(
+                "--tonemap supports PQ/HLG with the non-constant-luminance "
+                "BT.2020 matrix (bt2020nc)"
+            )
         filters.extend(
             [
-                f"zscale={properties}:t=linear:npl=100",
+                f"zscale={properties}:p=bt2020:t=linear:npl=100",
                 "format=gbrpf32le",
                 "tonemap=mobius",
             ]
@@ -176,7 +181,13 @@ def prepare(fps, tonemap):
     hdr = (
         v.get("color_transfer") in HDR_TRANSFERS
         or v.get("color_primaries") == "bt2020"
+        or v.get("color_space") in ("bt2020nc", "bt2020c")
     )
+    if tonemap and not hdr:
+        raise ValueError(
+            "--tonemap requires a tagged HDR or BT.2020 source; "
+            "omit --tonemap for SDR input"
+        )
     required = []
     if hdr and not tonemap:
         required.append("--tonemap to map HDR or BT.2020 to SDR")

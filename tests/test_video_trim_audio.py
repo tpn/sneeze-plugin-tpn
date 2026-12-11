@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Trent Nelson
 """Check audio track selection and sample timing for video excerpts."""
 
+import json
 import math
 import shutil
 import subprocess
@@ -11,6 +12,14 @@ from fractions import Fraction
 import pytest
 
 from sneeze.tpn.video_upscale import media
+
+
+def ffmpeg(*args):
+    return subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", *args],
+        check=True,
+        capture_output=True,
+    ).stdout
 
 
 def test_copy_requires_full_tracks_and_drop_skips_probing():
@@ -36,13 +45,6 @@ def test_copy_requires_full_tracks_and_drop_skips_probing():
 def test_trimmed_audio_matches_source_timeline(tmp_path):
     if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
         pytest.skip("FFmpeg and ffprobe are required")
-
-    def ffmpeg(*args):
-        return subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", *args],
-            check=True,
-            capture_output=True,
-        ).stdout
 
     source, silent, output = [
         tmp_path / f"{s}.mp4" for s in ("source", "silent", "out")
@@ -174,6 +176,105 @@ def test_trimmed_audio_matches_source_timeline(tmp_path):
             silent, path, dest, tiny, ["aac"], start, 1, trim=True
         )
         assert audio_tracks(dest)[0]["duration_ts"] == 1
+
+
+def test_full_video_keeps_delayed_and_early_audio_in_sync(tmp_path):
+    if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
+        pytest.skip("FFmpeg and ffprobe are required")
+    source, silent = tmp_path / "source.mkv", tmp_path / "silent.mp4"
+    ffmpeg(
+        "-f", "lavfi", "-i", "color=s=64x48:r=25:d=2",
+        "-c:v", "mpeg4", silent,
+    )
+    # The first track is MP4-compatible and inside the video span. The
+    # other tracks cross opposite video boundaries and need AAC fallback.
+    inputs = []
+    rate = 48000
+    tones = ((230, 1, 0.5), (350, 0.25, 1.5), (600, 1.25, 2))
+    for freq, delay, length in tones:
+        inputs += [
+            "-itsoffset", str(delay), "-f", "lavfi", "-i",
+            f"aevalsrc=0.2*sin(2*PI*({freq}*t+5*t*t)):s={rate}:d={length}",
+        ]
+    ffmpeg(
+        "-itsoffset", "0.75", "-i", silent, *inputs,
+        "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a",
+        "-c:v", "copy", "-c:a", "pcm_u8", "-c:a:0", "aac",
+        "-output_ts_offset", "3", source,
+    )
+    video, *audio = media.streams(source)
+    start = Fraction(video["start_pts"]) * Fraction(video["time_base"])
+    duration = Fraction(2)
+
+    def pcm(path, index, *, pad=False):
+        filters = ["-af", "aresample=first_pts=0"] if pad else []
+        return array("h", ffmpeg(
+            "-i", path, "-map", f"0:{index}", *filters, "-f", "s16le", "-",
+        ))
+
+    def packet_hashes(path):
+        result = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_packets", "-show_data_hash", "sha256", "-show_entries",
+            "packet=data_hash", "-of", "json", path,
+        ])
+        return [p["data_hash"] for p in json.loads(result)["packets"]]
+
+    for mode in ("auto", "aac"):
+        codecs = media.audio_plan(source, audio, mode)
+        expected = ["copy", "aac", "aac"] if mode == "auto" else ["aac"] * 3
+        assert codecs == expected
+        dest = tmp_path / f"{mode}.mp4"
+        media.finalize_audio(
+            silent, source, dest, audio, codecs, start, duration
+        )
+        if mode == "auto":
+            assert packet_hashes(dest) == packet_hashes(source)
+        for track in audio:
+            # Compare decoded waveforms at their source-relative sample
+            # positions, including silence before a delayed track starts.
+            index = track["index"]
+            actual = pcm(dest, index, pad=True)
+            original = pcm(source, index)
+            first = track["start_pts"] * Fraction(track["time_base"])
+            offset = int((start - first) * rate)
+            end = min(2 * rate, len(original) - offset)
+            assert len(actual) >= end - 1024
+            errors = []
+            for j in range(1024, end - 1024):
+                k = j + offset
+                if abs(k) <= 1024:  # Ignore AAC onset transients.
+                    continue
+                expected_sample = original[k] if k >= 0 else 0
+                errors.append((actual[j] - expected_sample) ** 2)
+            assert math.sqrt(sum(errors) / len(errors)) < 100
+
+
+def test_auto_retains_early_wma_on_a_short_video(tmp_path):
+    if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
+        pytest.skip("FFmpeg and ffprobe are required")
+    source, silent, dest = [tmp_path / name for name in (
+        "early.mkv", "silent.mp4", "rendered.mp4"
+    )]
+    ffmpeg("-f", "lavfi", "-i", "color=s=64x48:r=20:d=0.4", silent)
+    ffmpeg(
+        "-itsoffset", "0.5", "-i", silent, "-f", "lavfi", "-i",
+        "sine=r=48000:d=1", "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+        "-c:a", "wmav2", "-avoid_negative_ts", "disabled", source,
+    )
+    video, track = media.streams(source)
+    frames, start = media.timestamps(source, video, Fraction(20))
+    assert start == Fraction(1, 2) and frames == 8
+    codecs = media.audio_plan(source, [track], "auto")
+    assert codecs == ["aac"]
+    media.finalize_audio(
+        silent, source, dest, [track], codecs, start, Fraction(frames, 20)
+    )
+    audio = array("h", ffmpeg("-i", dest, "-map", "0:a", "-f", "s16le", "-"))
+    assert len(audio) >= 19200
+    assert min(max(abs(s) for s in audio[i:i + 480]) for i in range(
+        1024, 18000, 480
+    )) > 1000
 
 
 def test_unknown_audio_duration_after_late_seek(tmp_path):

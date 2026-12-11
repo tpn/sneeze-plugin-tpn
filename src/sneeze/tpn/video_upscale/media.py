@@ -16,12 +16,14 @@ if __package__:
     from .encoder_geometry import resolve_encoder
     from .sizing import resolve_target
     from .sparse_input import sparse_source
+    from .sparse_propagate import select_writer
     from .time_range import frame_bounds
 else:
     from delivery import CODECS
     from encoder_geometry import resolve_encoder
     from sizing import resolve_target
     from sparse_input import sparse_source
+    from sparse_propagate import select_writer
     from time_range import frame_bounds
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -151,6 +153,7 @@ def validate_source(v, decoder):
     if (
         v.get("color_transfer") in ("smpte2084", "arib-std-b67")
         or v.get("color_primaries") == "bt2020"
+        or v.get("color_space") in ("bt2020nc", "bt2020c")
     ):
         raise ValueError(
             "Convert HDR or wide-gamut input to SDR before upscaling"
@@ -355,10 +358,10 @@ def finalize_audio(
         silent,
     ]
     # Compressed packet timestamps move on the input stream's time base.
-    # Decoded tracks instead shift on their exact sample clock. Mixed
-    # copy/AAC crops need both clocks from the same input.
+    # Decoded tracks instead shift on their exact sample clock. A mixed
+    # copy/AAC output needs both clocks from the same input.
     sources = {}
-    for codec in dict.fromkeys(c if trim else "copy" for c in codecs):
+    for codec in dict.fromkeys(codecs):
         if trim:
             cmd.extend(audio_seek(start))
         if codec == "copy":
@@ -367,7 +370,7 @@ def finalize_audio(
         sources[codec] = len(sources) + 1
     cmd.extend(["-map", "0:v:0"])
     for track, codec in zip(audio, codecs, strict=True):
-        index = sources[codec if trim else "copy"]
+        index = sources[codec]
         cmd.extend(["-map", f"{index}:{track['index']}"])
     cmd += [
         "-c:v",
@@ -377,7 +380,7 @@ def finalize_audio(
         "-movflags",
         "+faststart",
     ]
-    if trim:
+    if trim or "aac" in codecs:
         # MP4 defaults to 1 ms edits, rounding away very short audio tails.
         cmd.extend(["-movie_timescale", "1000000"])
     for i, codec in enumerate(codecs):
@@ -395,25 +398,22 @@ def finalize_audio(
             cmd.extend([f"-b:a:{i}", "192k"])
             track = audio[i]
             # AAC decoding can yield padded samples after the last edit.
-            # Bound the filter by the track's end on the new video clock.
+            # Bound audio on its original sample clock, even for full videos
+            # whose first frame has a nonzero PTS.
+            rate = int(track["sample_rate"])
+            end = start + duration
             if trim:
-                rate = int(track["sample_rate"])
-                left = ceil(start * rate)
-                right = ceil(min(start + duration, track["clip_end"]) * rate)
-                # Starting the AAC encoder at zero lets MP4 discard encoder
-                # priming even when the first retained sample is delayed.
-                filters = (
-                    f"atrim=start_pts={left}:end_pts={right},"
-                    f"asetpts=PTS-({left}),aresample=first_pts=0"
-                )
-            else:
-                end = duration
-                if "start_pts" in track and "duration_ts" in track:
-                    last = track["start_pts"] + track["duration_ts"]
-                    end = min(
-                        end, last * Fraction(track["time_base"]) - start
-                    )
-                filters = f"atrim=end={float(end):.9f}"
+                end = min(end, track["clip_end"])
+            elif "start_pts" in track and "duration_ts" in track:
+                last = track["start_pts"] + track["duration_ts"]
+                end = min(end, last * Fraction(track["time_base"]))
+            left, right = ceil(start * rate), ceil(end * rate)
+            # Start the AAC encoder at zero so MP4 discards its priming.
+            # Represent a delayed first sample with silence on this clock.
+            filters = (
+                f"atrim=start_pts={left}:end_pts={right},"
+                f"asetpts=PTS-({left}),aresample=first_pts=0"
+            )
             cmd.extend([f"-filter:a:{i}", filters])
     subprocess.run(
         [*cmd, dest], check=True, stderr=subprocess.PIPE, text=True
@@ -486,15 +486,20 @@ def main(model, source):
             source, audio, first_pts, count / rate, mode=audio_mode
         )
     codecs = audio_plan(source, audio, audio_mode, trim=trim)
+    encoder_args = (
+        os.environ.get("VSR_ENCODER", "cpu"),
+        os.environ.get("VSR_ENCODER_REQUEST", "auto"),
+        target_width,
+        target_height,
+        rate,
+    )
+    if model == "sparse":
+        encoder, split = select_writer(*encoder_args)
+    else:
+        encoder = resolve_encoder(*encoder_args)
     env = dict(
         os.environ,
-        VSR_ENCODER=resolve_encoder(
-            os.environ.get("VSR_ENCODER", "cpu"),
-            os.environ.get("VSR_ENCODER_REQUEST", "auto"),
-            target_width,
-            target_height,
-            rate,
-        ),
+        VSR_ENCODER=encoder,
         JOB_WIDTH=str(width),
         JOB_HEIGHT=str(height),
         JOB_TARGET_WIDTH=str(target_width),
@@ -507,6 +512,8 @@ def main(model, source):
         JOB_FFMPEG_INPUT="1" if ffmpeg_input else "0",
         **clip_env,
     )
+    if model == "sparse":
+        env["JOB_SPARSE_SPLIT"] = "1" if split else "0"
     silent = WORK / "video.mp4"
     dest = WORK / "verified.mp4"
     with ExitStack() as inputs:

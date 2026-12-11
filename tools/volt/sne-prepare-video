@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,10 +73,13 @@ def main():
         with TemporaryDirectory(
             dir=dest.parent, prefix=".prepare-video-"
         ) as tmp:
+            name = f"sne-prepare-{uuid.uuid4().hex}"
             cmd = [
                 *runner.DOCKER,
                 "run",
                 "--rm",
+                "--name",
+                name,
                 "--init",
                 "--network=none",
                 "--pull=never",
@@ -96,12 +100,21 @@ def main():
                 cmd.extend(["--fps", str(args.fps)])
             if args.tonemap:
                 cmd.append("--tonemap")
-            subprocess.run(cmd, check=True)
+            with (
+                runner.cleanup_on_termination(),
+                runner.worker_client(cmd, name, stderr=None) as proc,
+            ):
+                for line in proc.stdout:
+                    print(line, end="", flush=True)
+                if proc.wait():
+                    raise subprocess.CalledProcessError(proc.returncode, cmd)
             os.link(Path(tmp) / "result.mkv", dest)
         print(dest)
     except subprocess.CalledProcessError as error:
         parser.exit(error.returncode or 1)
-    except (OSError, ImportError) as error:
+    except KeyboardInterrupt:
+        parser.exit(130, "Video preparation interrupted.\n")
+    except (OSError, ImportError, RuntimeError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
 

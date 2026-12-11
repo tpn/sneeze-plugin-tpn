@@ -62,6 +62,10 @@ def color_filters(info, width, height):
     )
     if matrix not in ("gbr", "rgb"):
         swscale_matrix = "bt601" if matrix == "bt470bg" else matrix
+        if swscale_matrix not in (
+            "bt601", "smpte170m", "bt709", "fcc", "smpte240m"
+        ):
+            raise ValueError(f"Unsupported SDR color matrix {matrix!r}")
         scale += f":in_color_matrix={swscale_matrix}"
     # The intermediate now uses the BT.709 luma matrix and limited range,
     # but it is still in the source primaries and transfer characteristic.

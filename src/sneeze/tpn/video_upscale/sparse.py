@@ -138,13 +138,15 @@ def anchor_environment(encoder):
     ]
     saved = {k: os.environ.pop(k) for k in keys if k in os.environ}
     try:
+        qp = int(saved.get("VSR_QP", "20"))
+        # HEVC and AV1 quantizers are not interchangeable. Keep AV1 and
+        # lossless deliveries free of any intermediate HEVC compression.
         lossless = (
-            encoder == "cpu"
-            or saved.get("VSR_CODEC", "lossless") == "lossless"
+            encoder == "cpu" or saved.get("VSR_CODEC") != "hevc" or qp == 0
         )
         os.environ.update(
             VSR_CODEC="lossless" if lossless else "hevc",
-            VSR_QP="0" if lossless else "20",
+            VSR_QP="0" if lossless else str(min(qp, 20)),
             VSR_PRESET="p6",
         )
         yield
@@ -166,7 +168,6 @@ def render(source, destination):
     rate = Fraction(os.environ["JOB_RATE"])
     count = int(os.environ["JOB_COUNT"])
     encoder = os.environ["VSR_ENCODER"]
-    delivery_codec = os.environ.get("VSR_CODEC", "lossless")
 
     with tempfile.TemporaryDirectory(
         prefix="sparse-", dir=destination.parent
@@ -202,14 +203,7 @@ def render(source, destination):
         segments = []
         with anchor_environment(encoder):
             anchor_encoder = encoder
-            if (
-                encoder == "nvenc"
-                and (
-                    anchor != target
-                    or delivery_codec != os.environ["VSR_CODEC"]
-                )
-                and encoder_error(encoder, *anchor, rate)
-            ):
+            if encoder == "nvenc" and encoder_error(encoder, *anchor, rate):
                 anchor_encoder = "cpu"
             if anchor_encoder == "cpu":
                 os.environ.update(VSR_CODEC="lossless", VSR_QP="0")
@@ -228,6 +222,7 @@ def render(source, destination):
             )
             for first, clip, length in shots:
                 enhanced = scratch / f"enhanced-{first}.mp4"
+                before = sum(turbo.sparse_fa4.dispatches.values())
                 result = model.infer(
                     turbo.InferenceRequest(
                         input_path=clip,
@@ -237,10 +232,11 @@ def render(source, destination):
                         fps=float(rate),
                     )
                 )
-                if result.frames != length:
+                calls = sum(turbo.sparse_fa4.dispatches.values()) - before
+                if result.frames != length or not calls:
                     raise RuntimeError(
-                        f"At frame {first}, Turbo returned "
-                        f"{result.frames}/{length} anchors"
+                        f"At frame {first}, Turbo returned {result.frames}/"
+                        f"{length} anchors with {calls} FA4 sparse calls"
                     )
                 segments.append((first, enhanced))
         propagate(

@@ -5,13 +5,16 @@
 import ctypes
 import os
 import subprocess
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
 
 if __package__:
     from .delivery import encoder_options
+    from .encoder_geometry import resolve_encoder
 else:
     from delivery import encoder_options
+    from encoder_geometry import resolve_encoder
 
 
 FFMPEG = [
@@ -77,12 +80,21 @@ def pipe(cmd, **kwargs):
     with subprocess.Popen(cmd, **kwargs) as proc:
         try:
             yield proc
+        except BrokenPipeError as error:
+            if proc.stdin:
+                with suppress(BrokenPipeError):
+                    proc.stdin.close()
+                if code := proc.wait():
+                    raise subprocess.CalledProcessError(code, cmd) from error
+            proc.kill()
+            raise
         except BaseException:
             proc.kill()
             raise
         finally:
             if proc.stdin:
-                proc.stdin.close()
+                with suppress(BrokenPipeError):
+                    proc.stdin.close()
             if proc.stdout:
                 proc.stdout.close()
         if code := proc.wait():
@@ -123,7 +135,7 @@ def decoder(path, size=None):
     )
 
 
-def writer(destination, backend, target, rate):
+def writer_command(destination, backend, target, rate, *, split):
     width, height = target
     codec = os.getenv("VSR_CODEC", "lossless")
     options = encoder_options(
@@ -141,14 +153,7 @@ def writer(destination, backend, target, rate):
         from encode_rtx import RTX_UUID
 
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": RTX_UUID}
-        # The optional modern binary exposes split-frame encoding on volt's
-        # two HEVC engines. Smaller pictures use the regular FFmpeg path.
-        if (
-            codec == "hevc"
-            and height >= 2160
-            and width >= 2048
-            and os.access("/sparse-ffmpeg", os.X_OK)
-        ):
+        if split:
             ffmpeg = ["/sparse-ffmpeg", *FFMPEG[1:]]
             options += ["-split_encode_mode", "2"]
     if backend == "cpu" and codec == "hevc" and min(target) < 16:
@@ -177,6 +182,48 @@ def writer(destination, backend, target, rate):
         "-n",
         destination,
     ]
+    return command, env
+
+
+def select_writer(encoder, requested, width, height, rate):
+    if (
+        encoder == "nvenc"
+        and os.getenv("VSR_CODEC") == "hevc"
+        and height >= 2160
+        and width >= 2048
+        and os.access("/sparse-ffmpeg", os.X_OK)
+    ):
+        # A minimal host FFmpeg may have neither lavfi nor the null muxer.
+        # Probe the actual raw frame input, split encoder and MP4 muxer.
+        try:
+            with TemporaryDirectory() as directory, TemporaryFile() as frame:
+                frame.truncate(width * height * 3 // 2)
+                command, env = writer_command(
+                    Path(directory) / "probe.mp4",
+                    encoder,
+                    (width, height),
+                    rate,
+                    split=True,
+                )
+                subprocess.run(command, env=env, stdin=frame, check=True)
+            return encoder, True
+        except (ImportError, OSError, subprocess.CalledProcessError):
+            print(
+                "Sparse Turbo split-frame HEVC preflight failed. "
+                "Checking standard NVENC.",
+                flush=True,
+            )
+    return resolve_encoder(encoder, requested, width, height, rate), False
+
+
+def writer(destination, backend, target, rate):
+    command, env = writer_command(
+        destination,
+        backend,
+        target,
+        rate,
+        split=os.getenv("JOB_SPARSE_SPLIT") == "1",
+    )
     return pipe(command, stdin=subprocess.PIPE, env=env)
 
 
