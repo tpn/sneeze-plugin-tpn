@@ -238,7 +238,8 @@ def test_whole_file_with_empty_first_audio_track(tmp_path, prepare):
         source,
     )
     assert [s["codec_name"] for s in media.streams(source)] == [
-        "ffv1", "pcm_s16le"
+        "ffv1",
+        "pcm_s16le",
     ]
     assert ffmpeg("-i", source, "-map", "0:a:0", "-f", "s16le", "-") == b""
     prepare(source, dest)
