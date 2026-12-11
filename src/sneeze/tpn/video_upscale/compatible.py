@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .compatible_profile import plan_profile
-from .media import validate_source
+from .media import aac_encoding_options, validate_source
 from .segment_runtime import SegmentRuntime
 
 
@@ -230,8 +230,7 @@ def encode(
             "aresample=async=1:first_pts=0",
             "-c:a",
             "aac",
-            "-b:a",
-            "192k",
+            *aac_encoding_options(0),
         ]
     # Keep an integral number of ticks per output frame while retaining
     # subframe A/V offsets to microsecond precision on ordinary inputs.

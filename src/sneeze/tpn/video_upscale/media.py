@@ -346,6 +346,15 @@ def audio_plan(source, audio, mode, *, trim=False):
     return codecs
 
 
+def aac_encoding_options(stream):
+    options = [f"-b:a:{stream}", "192k"]
+    if sys.platform == "win32" and platform.machine() == "ARM64":
+        # Windows ARM64 FFmpeg n9.1 can stall with the default twoloop
+        # coder when a 192 kb/s track starts with silence.
+        options.extend([f"-aac_coder:a:{stream}", "fast"])
+    return options
+
+
 def finalize_audio(
     silent, source, dest, audio, codecs, start, duration, *, trim=False
 ):
@@ -410,11 +419,7 @@ def finalize_audio(
             )
             cmd.extend([f"-bsf:a:{i}", f"setts=duration={packet_length}"])
         if codec == "aac":
-            cmd.extend([f"-b:a:{i}", "192k"])
-            if sys.platform == "win32" and platform.machine() == "ARM64":
-                # The Windows ARM64 FFmpeg n9.1 AAC encoder can stall on
-                # delayed audio at 192 kb/s with NMR and twoloop.
-                cmd.extend([f"-aac_coder:a:{i}", "fast"])
+            cmd.extend(aac_encoding_options(i))
             # AAC decoding can yield padded samples after the last edit.
             # Bound audio on its original sample clock, even for full videos
             # whose first frame has a nonzero PTS.

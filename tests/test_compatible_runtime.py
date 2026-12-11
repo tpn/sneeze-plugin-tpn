@@ -8,10 +8,40 @@ from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from sneeze.tpn.video_upscale import compatible, media
+
+
+@pytest.mark.parametrize(
+    ("system", "arch", "fast"),
+    [
+        ("win32", "ARM64", True),
+        ("win32", "AMD64", False),
+        ("linux", "aarch64", False),
+    ],
+)
+def test_prepare_uses_fast_aac_for_windows_arm64(
+    monkeypatch, system, arch, fast
+):
+    monkeypatch.setattr(media, "sys", SimpleNamespace(platform=system))
+    monkeypatch.setattr(
+        media, "platform", SimpleNamespace(machine=lambda: arch)
+    )
+    runtime = Mock(source="source.mov", output="ready.mp4")
+    profile = SimpleNamespace(fps=24, filters="format=yuv420p")
+    cpu = ["-c:v", "libx264"]
+    compatible.encode(
+        runtime, profile, "0", None, cpu, 0, True, 0, StringIO()
+    )
+    args = runtime.run.call_args.args[1]
+    assert args[args.index("-b:a:0") + 1] == "192k"
+    if fast:
+        assert args[args.index("-aac_coder:a:0") + 1] == "fast"
+    else:
+        assert "-aac_coder:a:0" not in args
 
 
 def test_probe_can_fall_back_before_opening_source():
