@@ -159,9 +159,11 @@ def test_full_range_601_and_10_bit_samples_to_limited_709(tmp_path):
 
 
 @requires_ffmpeg
-def test_odd_anamorphic_rotation_and_fractional_trim(tmp_path):
+@pytest.mark.parametrize(
+    "rate", [Fraction(30000, 1001), Fraction(300000000, 10010011)]
+)
+def test_odd_anamorphic_rotation_and_fractional_trim(tmp_path, rate):
     w, h = 65, 47
-    rate = Fraction(30000, 1001)
     original = tmp_path / "stored.mp4"
     source = tmp_path / "rotated.mp4"
     raw = bytearray()
@@ -187,6 +189,8 @@ def test_odd_anamorphic_rotation_and_fractional_trim(tmp_path):
         "setsar=2",
         "-c:v",
         "libx264",
+        "-enc_time_base:v",
+        f"{rate.denominator}:{rate.numerator}",
         "-qp",
         "0",
         "-color_range",
@@ -212,6 +216,7 @@ def test_odd_anamorphic_rotation_and_fractional_trim(tmp_path):
         source,
     )
     info = media.video(media.streams(source))
+    assert Fraction(info["avg_frame_rate"]) == rate
     assert media.display_geometry(info) == (47, 130)
     first, stop, ticks = media.clip_frames(source, info, rate, "0.09", "0.19")
     clip = dict(

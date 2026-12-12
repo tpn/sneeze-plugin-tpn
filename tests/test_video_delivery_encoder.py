@@ -127,16 +127,24 @@ def test_large_rational_rate_survives_hevc_encode_and_audio_remux(
 
 @pytest.mark.parametrize("codec,tag", [("hevc", "hvc1"), ("av1", "av01")])
 @pytest.mark.parametrize("backend", ["cpu", "nvenc"])
-@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize(
+    ("live", "rate"),
+    [
+        (False, Fraction(24000, 1001)),
+        (True, Fraction(24000, 1001)),
+        (False, Fraction(300000000, 10010011)),
+    ],
+    ids=["complete", "live", "large-rate"],
+)
 def test_delivery_codec_and_live_prefix(
-    tmp_path, monkeypatch, codec, tag, backend, live
+    tmp_path, monkeypatch, codec, tag, backend, live, rate
 ):
     require_media(backend)
     import numpy as np
 
+    from sneeze.tpn.video_upscale import media
     from sneeze.tpn.video_upscale.worker_io import FFmpegEncoder
 
-    rate = Fraction(24000, 1001)
     width, height = 256, 160
     frame = np.random.default_rng(42).integers(
         0, 256, (height, width, 3), dtype=np.uint8
@@ -170,6 +178,7 @@ def test_delivery_codec_and_live_prefix(
     assert info["codec_name"] == codec and info["codec_tag_string"] == tag
     assert int(info["nb_read_packets"]) == 45
     assert Fraction(info["avg_frame_rate"]) == rate and info["start_pts"] == 0
+    assert media.timestamps(output, info, rate) == (45, 0)
     assert (info["width"], info["height"]) == (width, height)
     assert (info["pix_fmt"], info["color_space"]) == ("yuv420p", "bt709")
 
