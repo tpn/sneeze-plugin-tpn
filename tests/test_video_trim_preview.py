@@ -70,7 +70,9 @@ def test_trimmed_input_panel_matches_independently_cut_source(
     monkeypatch.setenv("VSR_START", f"{16.5 / rate:.9f}")
     monkeypatch.setenv("VSR_END", f"{22.5 / rate:.9f}")
     trimmed = tmp_path / "trimmed.mp4"
-    encode(["turbo"], tmp_path, trimmed)
+    partial = tmp_path / "preview.mp4"
+    encode(["turbo"], tmp_path, partial, verified=trimmed)
+    assert not partial.exists()
     info = video(streams(trimmed))
     assert Fraction(info["avg_frame_rate"]) == rate
     assert timestamps(trimmed, info, rate) == (6, 0)
