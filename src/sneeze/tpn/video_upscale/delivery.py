@@ -22,6 +22,7 @@ def encoder_filter(backend, codec, width, height):
 def encoder_options(
     backend, codec, qp, preset, rate, *, live=False, width=None, height=None
 ):
+    rate = Fraction(rate)
     name, tag = CODECS[codec]
     if backend == "nvenc":
         if codec == "av1":
@@ -99,6 +100,9 @@ def encoder_options(
     if live:
         # Flush a complete, independently decodable group about every half
         # second of rendered footage, at most 16 frames.
-        gop = max(1, min(16, round(Fraction(rate) / 2)))
+        gop = max(1, min(16, round(rate / 2)))
         options += ["-g", str(gop)]
-    return [*options, "-tag:v", tag]
+    # FFmpeg's default encoder clock approximates some large CFR rationals.
+    # FFmpeg parses num:den as integers and num/den as a floating expression.
+    time_base = f"{rate.denominator}:{rate.numerator}"
+    return [*options, "-enc_time_base:v", time_base, "-tag:v", tag]

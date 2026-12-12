@@ -155,6 +155,8 @@ def sparse_source(
                 str(rate),
                 "-fps_mode",
                 "cfr",
+                "-enc_time_base:v",
+                f"{rate.denominator}:{rate.numerator}",
                 "-c:v",
                 "libx264",
                 "-qp",

@@ -3,11 +3,13 @@
 
 import shutil
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
 from sneeze.tpn.video_upscale.compare import FONT, encode
+from sneeze.tpn.video_upscale.media import streams, timestamps, video
 
 
 @pytest.mark.skipif(
@@ -18,8 +20,11 @@ from sneeze.tpn.video_upscale.compare import FONT, encode
     ),
     reason="requires the preview FFmpeg runtime and font",
 )
+@pytest.mark.parametrize(
+    "rate", [Fraction(10), Fraction(300000000, 10010011)]
+)
 def test_trimmed_input_panel_matches_independently_cut_source(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, rate
 ):
     def ffmpeg(*args):
         return subprocess.check_output(
@@ -29,12 +34,23 @@ def test_trimmed_input_panel_matches_independently_cut_source(
     # A late, non-keyframe start on a video whose first PTS is nonzero.
     source = tmp_path / "source.mp4"
     ref = tmp_path / "reference.mp4"
-    lossless = ["-c:v", "libx264", "-qp", "0", "-threads", "1"]
+    lossless = [
+        "-c:v",
+        "libx264",
+        "-qp",
+        "0",
+        "-threads",
+        "1",
+        "-enc_time_base:v",
+        f"{rate.denominator}:{rate.numerator}",
+    ]
     ffmpeg(
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=size=128x80:rate=10:duration=3",
+        f"testsrc2=size=128x80:rate={rate}",
+        "-frames:v",
+        "30",
         *lossless,
         "-output_ts_offset",
         "4",
@@ -51,10 +67,15 @@ def test_trimmed_input_panel_matches_independently_cut_source(
     (tmp_path / "1").symlink_to(ref)
     input_panel = tmp_path / "0"
     input_panel.symlink_to(source)
-    monkeypatch.setenv("VSR_START", "1.65")
-    monkeypatch.setenv("VSR_END", "2.25")
+    monkeypatch.setenv("VSR_START", f"{16.5 / rate:.9f}")
+    monkeypatch.setenv("VSR_END", f"{22.5 / rate:.9f}")
     trimmed = tmp_path / "trimmed.mp4"
-    encode(["turbo"], tmp_path, trimmed)
+    partial = tmp_path / "preview.mp4"
+    encode(["turbo"], tmp_path, partial, verified=trimmed)
+    assert not partial.exists()
+    info = video(streams(trimmed))
+    assert Fraction(info["avg_frame_rate"]) == rate
+    assert timestamps(trimmed, info, rate) == (6, 0)
 
     monkeypatch.delenv("VSR_START")
     monkeypatch.delenv("VSR_END")

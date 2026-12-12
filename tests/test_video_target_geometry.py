@@ -116,6 +116,11 @@ def test_rotated_anamorphic_target_reaches_encoder_worker_and_verifier(
     media.main("seedvr2", source)
     assert (tmp_path / "verified.mp4").exists()
     assert "270x480" in capsys.readouterr().out
+    out["avg_frame_rate"] = "25/1"
+    with pytest.raises(
+        ValueError, match="average frame rate expected 24, got 25"
+    ):
+        media.main("seedvr2", source)
     out["codec_tag_string"] = "wrong"
     with pytest.raises(ValueError, match=f"Expected {name}"):
         media.main("seedvr2", source)

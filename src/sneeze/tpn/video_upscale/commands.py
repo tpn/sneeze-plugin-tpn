@@ -46,7 +46,10 @@ class UpscaleVideo(InvariantAwareCommand):
     class OutputArg(StringInvariant):
         _arg = "-o/--output"
         _metavar = "FILE"
-        _help = "Set the output MP4 path for a single render."
+        _help = (
+            "Set the output MP4 path for a single render. If finalization "
+            "fails, the error gives the path to the completed video."
+        )
         _mandatory = False
 
     class OutputDirArg(StringInvariant):
@@ -158,11 +161,10 @@ class UpscaleVideo(InvariantAwareCommand):
         _metavar = "MODE"
         _help = (
             "Input video decoder. Choose auto (default), cpu, or nvdec. "
-            "Auto uses CPU. Turbo and SeedVR2 can use the codec GPU for "
-            "8/10-bit 4:2:0 SDR AV1 with even stored dimensions, or "
-            "tagged, upright, square-pixel limited-range "
-            "BT.709 H.264 8-bit 4:2:0 with left chroma. Sparse and LTX "
-            "use CPU decoding."
+            "Turbo and SeedVR2 automatically try NVDEC for prepared "
+            "H.264 and compatible AV1, falling back to CPU if the format "
+            "or hardware is unavailable. Use nvdec to require hardware. "
+            "Sparse and LTX use CPU decoding."
         )
         _mandatory = False
 
@@ -388,7 +390,7 @@ class PrepareVideo(InvariantAwareCommand):
 
     _usage_ = "%prog [options] INPUT"
     _description_ = (
-        "Prepare an H.264 MP4 for Afterglass or 'sne uv --decoder nvdec'. "
+        "Prepare an H.264 MP4 for Afterglass and NVDEC in 'sne uv'. "
         "Convert to progressive, square-pixel, limited-range BT.709 SDR "
         "at a constant rate up to 60 fps. Tone-map PQ/HLG and encode "
         "the first audio track as AAC. The whole file is used by default."

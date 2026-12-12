@@ -39,7 +39,7 @@ def test_defaults_and_model_order(source, tmp_path):
             "codec": "hevc",
             "qp": 20,
             "preset": "p6",
-            "decoder": "cpu",
+            "decoder": "auto",
             "seed": 1,
             "audio": "auto",
             "turbo_input": "prefetch",
@@ -53,7 +53,7 @@ def test_defaults_and_model_order(source, tmp_path):
         "codec": "hevc",
         "qp": 20,
         "preset": "p6",
-        "decoder": "cpu",
+        "decoder": "auto",
         "seed": 42,
         "audio": "auto",
         "seed_lookahead": 0,
@@ -169,6 +169,29 @@ def test_configured_codec_gpu_and_runtime_allocator(
     assert "CUDA_VISIBLE_DEVICES=inference-uuid" in cmd
     assert "SNE_CODEC_GPU_UUID=encoder-uuid" in cmd
     assert "PYTORCH_ALLOC_CONF=expandable_segments:False" in cmd
+
+
+@pytest.mark.parametrize("model", ["turbo", "seedvr2"])
+@pytest.mark.parametrize("decoder", ["auto", "cpu", "nvdec"])
+def test_decoder_gpu_is_available_with_cpu_encoding(
+    tmp_path, source, monkeypatch, model, decoder
+):
+    (tmp_path / model / "models").mkdir(parents=True)
+    (tmp_path / model / "cache").mkdir()
+    monkeypatch.setattr(
+        runner, "INSTALLATION", {"root": str(tmp_path), "codec_gpu": "rtx"}
+    )
+    monkeypatch.setattr(runner, "GB300", "inference")
+    (job,) = runner.plan(
+        [source], {"model": model, "encoder": "cpu", "decoder": decoder}
+    )
+    cmd = runner.container_command(job, tmp_path, "worker")
+    gpus = "device=inference" if decoder == "cpu" else "all"
+    assert cmd[cmd.index("--gpus") + 1] == gpus
+    assert f"VSR_DECODER={decoder}" in cmd
+    assert "VSR_ENCODER=cpu" in cmd
+    assert "CUDA_VISIBLE_DEVICES=inference" in cmd
+    assert "SNE_CODEC_GPU_UUID=rtx" in cmd
 
 
 def test_overrides_resolved_for_each_model(source):
@@ -432,7 +455,7 @@ def test_execute_progress_and_atomic_replacement(
             sys.executable,
             "-c",
             script,
-            str(Path(stage) / "verified.mp4"),
+            str(Path(stage) / ("video.mp4" if fail else "verified.mp4")),
         ]
 
     monkeypatch.setattr(runner, "container_command", worker)
@@ -473,6 +496,16 @@ def test_sparse_stage_messages_are_visible_before_frame_progress():
     assert "2/2 frames (100%)" in messages[-1]
 
 
+def test_progress_reaches_100_percent_only_on_the_last_frame():
+    script = "for n in (30573, 30588): print(f'VSR_PROGRESS {n} 30588')"
+    messages = []
+    runner.monitor(
+        [sys.executable, "-c", script], "turbo", messages.append, False
+    )
+    assert "30573/30588 frames (99%)" in messages[0]
+    assert "30588/30588 frames (100%)" in messages[1]
+
+
 def test_comparison_reserved_before_rendering(source, tmp_path):
     out = tmp_path / "renders"
     options = {"model": "both", "compare": True, "output_dir": out}
@@ -488,11 +521,10 @@ def test_comparison_reserved_before_rendering(source, tmp_path):
         runner.plan([source], {"compare": True, "output": collision})
 
 
-def test_preview_failure_preserves_completed_renders(
-    source, tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("fail", [False, True])
+def test_preview_force_replaces_only_after_verification(
+    source, tmp_path, monkeypatch, capsys, fail
 ):
-    from sneeze.tpn.video_upscale import compare
-
     def worker(job, stage, name):
         script = (
             "from pathlib import Path\n"
@@ -502,24 +534,39 @@ def test_preview_failure_preserves_completed_renders(
         )
         return [sys.executable, "-c", script, str(stage / "verified.mp4")]
 
-    def failing_preview(path, renders, candidate, report):
-        assert path == source
-        assert all(output.is_file() for _, output in renders)
-        candidate.write_bytes(b"incomplete")
-        raise RuntimeError("Preview failed")
+    monitor = runner.monitor
+
+    def fake_preview(command, name, report, verbose):
+        if not name.startswith("sne-preview-"):
+            return monitor(command, name, report, verbose)
+        assert all(job.output.is_file() for job in jobs)
+        (stage,) = tmp_path.glob(".sne-upscale-*")
+        assert runner.mount(stage, "/output", True)[1] in command
+        preview = stage / "preview.mp4"
+        preview.write_bytes(b"comparison")
+        if fail:
+            raise RuntimeError("Preview failed")
+        preview.replace(stage / "verified.mp4")
 
     monkeypatch.setattr(runner, "LOCK", tmp_path / "gpu.lock")
     monkeypatch.setattr(runner, "container_command", worker)
-    monkeypatch.setattr(compare, "render_preview", failing_preview)
+    monkeypatch.setattr(runner, "monitor", fake_preview)
     opts = {"model": "both", "compare": True, "force": True, "quiet": True}
     jobs = runner.plan([source], opts)
     jobs[-1].preview.write_bytes(b"original")
-    with pytest.raises(RuntimeError, match="Preview failed"):
+    expected = [str(job.output) for job in jobs]
+    if fail:
+        with pytest.raises(RuntimeError, match="Preview failed"):
+            runner.execute([source], opts, sys.stdout, sys.stderr)
+        assert jobs[-1].preview.read_bytes() == b"original"
+    else:
         runner.execute([source], opts, sys.stdout, sys.stderr)
+        assert jobs[-1].preview.read_bytes() == b"comparison"
+        expected.append(str(jobs[-1].preview))
     out, err = capsys.readouterr()
-    assert out.splitlines() == [str(job.output) for job in jobs]
+    assert out.splitlines() == expected
     assert not err
-    assert jobs[-1].preview.read_bytes() == b"original"
+    assert not list(tmp_path.glob(".sne-upscale-*"))
 
 
 @pytest.mark.parametrize("depth", range(5))

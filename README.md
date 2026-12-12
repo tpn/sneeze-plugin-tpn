@@ -38,14 +38,17 @@ output on success. Ctrl-C discards the partial extraction.
 
 ## Prepare an Afterglass-compatible H.264 video
 
-Use `sne prepare-video` (alias `sne pv`) to make the H.264 input used
-by Afterglass and the `sne uv --decoder nvdec` path. For example, prepare
+Use `sne prepare-video` (alias `sne pv`) to make an H.264 input for
+Afterglass and NVDEC. For example, prepare
 one minute starting at 1:17 and upscale the resulting clip with dense Turbo:
 
 ```sh
 sne pv --start 1:17 --end +60 -o clip-h264.mp4 input.mov
-sne uv -m turbo --lookahead 2 --decoder nvdec -o clip-2x.mp4 clip-h264.mp4
+sne uv -m turbo -o clip-2x.mp4 clip-h264.mp4
 ```
+
+Turbo and SeedVR2 automatically try the codec GPU on a prepared file.
+The `Input` line reports which decoder opened the video.
 
 For a whole file, `sne pv input.mov` writes `input-compatible.mp4` beside
 the source. The preset selects the first video other than cover art and
@@ -106,9 +109,9 @@ sne uv --dry-run --output-dir results "first input.mp4" "second input.mp4"
 
 | Model | Default configuration |
 | --- | --- |
-| `turbo` (default) | FlashVSR+ Turbo, FlashAttention-4, fast decoder with microbatch 2, CPU input decode and NVENC output |
+| `turbo` (default) | FlashVSR+ Turbo, FlashAttention-4, fast decoder with microbatch 2, automatic input decoding and NVENC output |
 | `sparse` (alias `sparse-turbo`) | Turbo on every eighth frame and detected scene cuts, with motion-compensated detail on intervening frames |
-| `seedvr2` | SeedVR2-7B standard, FlashAttention-4, fused VAE, CPU decode and NVENC output |
+| `seedvr2` | SeedVR2-7B standard, FlashAttention-4, fused VAE, automatic input decoding and NVENC output |
 | `ltx` | LTX-2.5 22B with the Refine Details adapter at full strength, FlashAttention-4, 2048-pixel VAE tiles, CPU decode and NVENC output |
 
 `-m both` selects Turbo and SeedVR2. `-m all` selects Turbo, SeedVR2 and LTX.
@@ -135,6 +138,11 @@ Jobs run sequentially. The command reports model progress and end-to-end
 fps on stderr and prints completed output paths on stdout. Use `-q` for
 paths alone or `-v` for full worker logs. Audio defaults to stream copy
 with AAC fallback. By default, Sneeze publishes each MP4 after verification.
+If finalization fails after inference, the error prints the paths to the
+completed files in a staging directory beside the requested output.
+`rendered.mp4` is the video-only encode. `unverified.mp4` is the MP4
+that reached verification, with the requested audio if present. You can
+inspect these files with `ffprobe` or remux them without repeating inference.
 See `sne uv --help` for codec, audio and model-specific options.
 
 Press Ctrl-C to cancel the command and its queued jobs. During a render
@@ -143,15 +151,18 @@ releases the GPU lock, and exits with status 130. Ctrl-C while waiting
 for the lock cancels only the waiting command. Completed outputs from
 earlier jobs in the batch stay available.
 
-The default CPU input path uses FFmpeg software decoding for AV1 and
-display normalization. Turbo and SeedVR2 also support `--decoder nvdec`
-for 8- or 10-bit 4:2:0 SDR AV1 with even stored dimensions on the
-configured codec GPU. Use `--decoder cpu` for an odd stored width or
-height. An explicit hardware request fails if NVDEC cannot decode the input.
-The decoded frames return to host memory for color conversion
-and transfer to the inference GPU. Output is 8-bit 4:2:0 SDR, limited-range BT.709.
-The H.264 NVDEC path requires square pixels, upright orientation and
-tagged limited-range BT.709 8-bit 4:2:0 with left chroma.
+With the default `--decoder auto`, Turbo and SeedVR2 check the input
+format and try decoding a frame with NVDEC before loading the model.
+Eligible inputs are upright, square-pixel H.264 tagged as limited-range
+BT.709 8-bit 4:2:0 with left chroma (including `sne pv` output), and
+8- or 10-bit 4:2:0 SDR AV1 with even stored dimensions. Other supported
+inputs use CPU decoding, as do eligible files when the hardware probe
+fails. Sparse Turbo and LTX always use CPU input.
+
+Use `--decoder nvdec` to require hardware decoding or `--decoder cpu` to
+select software directly. Hardware-decoded frames return to host memory
+for color conversion and transfer to the inference GPU. Output is 8-bit
+4:2:0 SDR, limited-range BT.709.
 Encoder selection is independent. In auto encoder mode, the command checks
 the requested codec and size with NVENC before inference. If the hardware
 cannot encode them, the default settings allow a CPU fallback for the same

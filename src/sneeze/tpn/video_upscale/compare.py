@@ -5,7 +5,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 import uuid
 from fractions import Fraction
 from pathlib import Path
@@ -32,13 +31,14 @@ def render_preview(
     staged: Path,
     report,
     *,
+    force=False,
     start=None,
     end=None,
 ):
-    from .runner import DOCKER, IMAGE, monitor, mount
+    from .runner import DOCKER, IMAGE, monitor, mount, staged_output
 
-    if not staged.is_absolute() or os.path.lexists(staged):
-        raise ValueError(f"Comparison requires a new absolute path: {staged}")
+    if not staged.is_absolute():
+        raise ValueError(f"Comparison requires an absolute path: {staged}")
     models = [model for model, _ in renders]
     if (
         not 1 <= len(models) <= len(LABELS)
@@ -67,8 +67,8 @@ def render_preview(
     for i, path in enumerate(paths):
         cmd += mount(path.resolve(strict=True), f"/input/{i}")
     report("Rendering the labeled side-by-side comparison…")
-    with tempfile.TemporaryDirectory(dir=staged.parent) as work:
-        cmd += mount(work, "/output", True)
+    with staged_output(staged, force) as candidate:
+        cmd += mount(candidate.parent, "/output", True)
         cmd += [
             "--entrypoint",
             "python3",
@@ -78,7 +78,6 @@ def render_preview(
             *models,
         ]
         monitor(cmd, name, report, False)
-        os.link(Path(work) / "preview.mp4", staged)
 
 
 def audio(tracks):
@@ -90,7 +89,11 @@ def audio(tracks):
 
 
 def encode(
-    models, input_dir=Path("/input"), destination=Path("/output/preview.mp4")
+    models,
+    input_dir=Path("/input"),
+    destination=Path("/output/preview.mp4"),
+    *,
+    verified=None,
 ):
     tracks = streams(input_dir / "1")
     ref = video(tracks)
@@ -172,6 +175,8 @@ def encode(
         "1:a?",
         "-fps_mode",
         "passthrough",
+        "-enc_time_base:v",
+        f"{rate.denominator}:{rate.numerator}",
         "-c:v",
         "libx264",
         "-threads",
@@ -217,6 +222,8 @@ def encode(
         raise RuntimeError(
             "Comparison frame count, size, rate or audio changed"
         )
+    if verified is not None:
+        destination.replace(verified)
     print(
         f"Verified comparison {result['width']}x{result['height']}, "
         f"{frames} frames at {rate} fps, {len(audio(out))} audio track(s).",
@@ -225,4 +232,4 @@ def encode(
 
 
 if __name__ == "__main__":
-    encode(sys.argv[1:])
+    encode(sys.argv[1:], verified=Path("/output/verified.mp4"))

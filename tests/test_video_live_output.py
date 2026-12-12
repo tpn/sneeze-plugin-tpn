@@ -86,7 +86,9 @@ def test_external_replacement_survives_a_live_render(
     if force:
         destination.write_bytes(b"previous render")
     with (
-        pytest.raises(ValueError, match="Output changed during render"),
+        pytest.raises(
+            RuntimeError, match="Output changed during render"
+        ) as error,
         runner.staged_output(destination, force, lambda _: None) as verified,
     ):
         if recreate:
@@ -98,4 +100,6 @@ def test_external_replacement_survives_a_live_render(
             other.replace(destination)
         verified.write_bytes(b"completed render")
     assert destination.read_bytes() == b"user replacement"
-    assert list(tmp_path.iterdir()) == [destination]
+    assert f"Verified output MP4: {verified}" in str(error.value)
+    assert verified.read_bytes() == b"completed render"
+    assert set(tmp_path.iterdir()) == {destination, verified.parent}

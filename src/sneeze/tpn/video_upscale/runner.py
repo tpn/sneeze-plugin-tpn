@@ -7,6 +7,7 @@ import fcntl
 import io
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -125,7 +126,7 @@ def settings(model, opts):
             )
         elif opts.get("preset") is not None:
             raise ValueError("--preset requires --encoder auto or nvenc")
-    if result["decoder"] == "auto":
+    if model in ("sparse", "ltx") and result["decoder"] == "auto":
         result["decoder"] = "cpu"
     shared_depth = number(opts, "lookahead", None, 0, 4)
     if model == "sparse" and result["decoder"] != "cpu":
@@ -436,7 +437,8 @@ def container_command(job, stage, name):
         imports.extend([base / "deps", base / "source"])
         cwd = str(base / "source")
     codecs = job.settings
-    rtx = codecs["encoder"] == "nvenc" or codecs["decoder"] == "nvdec"
+    # Auto probes the codec GPU inside the worker after inspecting the input.
+    rtx = codecs["encoder"] == "nvenc" or codecs["decoder"] != "cpu"
     command = [
         *DOCKER,
         "run",
@@ -705,8 +707,9 @@ def monitor(command, name, report, verbose):
                     if speed
                     else "pending"
                 )
+                percent = 100 * frames // expected
                 report(
-                    f"{frames}/{expected} frames ({frames / expected:.0%})"
+                    f"{frames}/{expected} frames ({percent}%)"
                     f"  {speed:.2f} fps  elapsed {duration(elapsed)}"
                     f"  ETA {eta}"
                 )
@@ -790,26 +793,52 @@ def same_entry(path, expected):
 @contextmanager
 def staged_output(destination, force, live_report=None):
     check_destination(destination, force)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with (
-        tempfile.TemporaryDirectory(
-            prefix=".sne-upscale-", dir=destination.parent
-        ) as stage,
-        ExitStack() as resources,
-    ):
-        candidate = Path(stage) / "verified.mp4"
-        if live_report is None:
-            yield candidate
-            if force:
-                os.replace(candidate, destination)
-            else:
-                os.link(candidate, destination)
-            return
+    directory = destination.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as cleanup:
+        stage = Path(tempfile.mkdtemp(prefix=".sne-upscale-", dir=directory))
+        cleanup.callback(shutil.rmtree, stage)
+        candidate = stage / "verified.mp4"
+        try:
+            with publish_output(candidate, destination, force, live_report):
+                yield candidate
+        except Exception as exc:
+            # Both workers promote verified.mp4 only after their checks pass.
+            # This survives a lost exit status or a host progress error.
+            saved = [
+                f"{label}: {stage / filename}"
+                for filename, label in (
+                    ("verified.mp4", "Verified output MP4"),
+                    ("unverified.mp4", "Unverified output MP4"),
+                    ("rendered.mp4", "Video-only render"),
+                )
+                if (stage / filename).is_file()
+            ]
+            if saved:
+                # Keep the bind mount's files in place, even on a full disk.
+                cleanup.pop_all()
+                detail = "\n".join(saved)
+                raise RuntimeError(
+                    f"{exc}\nPreserved files for recovery:\n{detail}"
+                ) from exc
+            raise
 
+
+@contextmanager
+def publish_output(candidate, destination, force, live_report):
+    if live_report is None:
+        yield
+        if force:
+            os.replace(candidate, destination)
+        else:
+            os.link(candidate, destination)
+        return
+
+    with ExitStack() as resources:
         # Give the encoder and the player two names for the same inode.
         # A player which already has it open can read the last fragment
         # even after the verified file with audio takes its place.
-        growing = Path(stage) / "live.mp4"
+        growing = candidate.with_name("live.mp4")
         growing.touch(mode=0o600, exist_ok=False)
         live_stat = growing.stat()
         public = destination
@@ -830,7 +859,7 @@ def staged_output(destination, force, live_report=None):
         try:
             os.link(growing, public)
             live_report(f"Live playback after the first fragment: {public}")
-            yield candidate
+            yield
             if not same_entry(destination, expected):
                 raise ValueError(
                     f"Output changed during render: {destination}"
@@ -912,17 +941,17 @@ def execute(args, opts, stdout, stderr):
                 if job.preview:
                     from .compare import render_preview
 
-                    with staged_output(job.preview, force) as candidate:
-                        time_options = {
-                            k: job.settings[k]
-                            for k in ("start", "end")
-                            if k in job.settings
-                        }
-                        render_preview(
-                            job.source,
-                            renders,
-                            candidate,
-                            report,
-                            **time_options,
-                        )
+                    time_options = {
+                        k: job.settings[k]
+                        for k in ("start", "end")
+                        if k in job.settings
+                    }
+                    render_preview(
+                        job.source,
+                        renders,
+                        job.preview,
+                        report,
+                        force=force,
+                        **time_options,
+                    )
                     print(job.preview, file=stdout, flush=True)
