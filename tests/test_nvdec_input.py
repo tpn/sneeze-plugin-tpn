@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from sneeze.tpn.video_upscale import media
+from sneeze.tpn.video_upscale.nvdec_probe import probe_nvdec
 
 
 @pytest.fixture(scope="module")
@@ -355,6 +356,11 @@ def test_trimmed_reader_matches_full_decode_at_nonkeyframe(
     monkeypatch.setenv("JOB_HEIGHT", "144")
     monkeypatch.setenv("JOB_FFMPEG_INPUT", "1" if codec == "av1" else "0")
     monkeypatch.delenv("JOB_FIRST_FRAME", raising=False)
+    if decoder == "nvdec":
+        assert probe_nvdec(source, os.environ.copy()) is None
+        broken = tmp_path / "broken.mp4"
+        broken.write_bytes(b"invalid video")
+        assert probe_nvdec(broken, os.environ.copy())
     with worker_io.open_reader(source, decoder, 72) as full:
         expected = []
         for idx in range(72):
@@ -366,6 +372,8 @@ def test_trimmed_reader_matches_full_decode_at_nonkeyframe(
     monkeypatch.setenv("JOB_FIRST_FRAME", str(start))
     monkeypatch.setenv("JOB_FIRST_PTS", str(first_pts))
     monkeypatch.setenv("JOB_TIME_BASE", info["time_base"])
+    if decoder == "nvdec":
+        assert probe_nvdec(source, os.environ.copy()) is None
     with worker_io.open_reader(source, decoder, stop - start) as trimmed:
         for reference in expected:
             ok, frame = trimmed.read()

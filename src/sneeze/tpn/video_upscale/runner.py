@@ -126,7 +126,7 @@ def settings(model, opts):
             )
         elif opts.get("preset") is not None:
             raise ValueError("--preset requires --encoder auto or nvenc")
-    if result["decoder"] == "auto":
+    if model in ("sparse", "ltx") and result["decoder"] == "auto":
         result["decoder"] = "cpu"
     shared_depth = number(opts, "lookahead", None, 0, 4)
     if model == "sparse" and result["decoder"] != "cpu":
@@ -437,7 +437,8 @@ def container_command(job, stage, name):
         imports.extend([base / "deps", base / "source"])
         cwd = str(base / "source")
     codecs = job.settings
-    rtx = codecs["encoder"] == "nvenc" or codecs["decoder"] == "nvdec"
+    # Auto probes the codec GPU inside the worker after inspecting the input.
+    rtx = codecs["encoder"] == "nvenc" or codecs["decoder"] != "cpu"
     command = [
         *DOCKER,
         "run",

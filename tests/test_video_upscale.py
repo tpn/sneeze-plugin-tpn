@@ -39,7 +39,7 @@ def test_defaults_and_model_order(source, tmp_path):
             "codec": "hevc",
             "qp": 20,
             "preset": "p6",
-            "decoder": "cpu",
+            "decoder": "auto",
             "seed": 1,
             "audio": "auto",
             "turbo_input": "prefetch",
@@ -53,7 +53,7 @@ def test_defaults_and_model_order(source, tmp_path):
         "codec": "hevc",
         "qp": 20,
         "preset": "p6",
-        "decoder": "cpu",
+        "decoder": "auto",
         "seed": 42,
         "audio": "auto",
         "seed_lookahead": 0,
@@ -169,6 +169,29 @@ def test_configured_codec_gpu_and_runtime_allocator(
     assert "CUDA_VISIBLE_DEVICES=inference-uuid" in cmd
     assert "SNE_CODEC_GPU_UUID=encoder-uuid" in cmd
     assert "PYTORCH_ALLOC_CONF=expandable_segments:False" in cmd
+
+
+@pytest.mark.parametrize("model", ["turbo", "seedvr2"])
+@pytest.mark.parametrize("decoder", ["auto", "cpu", "nvdec"])
+def test_decoder_gpu_is_available_with_cpu_encoding(
+    tmp_path, source, monkeypatch, model, decoder
+):
+    (tmp_path / model / "models").mkdir(parents=True)
+    (tmp_path / model / "cache").mkdir()
+    monkeypatch.setattr(
+        runner, "INSTALLATION", {"root": str(tmp_path), "codec_gpu": "rtx"}
+    )
+    monkeypatch.setattr(runner, "GB300", "inference")
+    (job,) = runner.plan(
+        [source], {"model": model, "encoder": "cpu", "decoder": decoder}
+    )
+    cmd = runner.container_command(job, tmp_path, "worker")
+    gpus = "device=inference" if decoder == "cpu" else "all"
+    assert cmd[cmd.index("--gpus") + 1] == gpus
+    assert f"VSR_DECODER={decoder}" in cmd
+    assert "VSR_ENCODER=cpu" in cmd
+    assert "CUDA_VISIBLE_DEVICES=inference" in cmd
+    assert "SNE_CODEC_GPU_UUID=rtx" in cmd
 
 
 def test_overrides_resolved_for_each_model(source):

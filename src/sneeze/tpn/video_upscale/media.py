@@ -15,6 +15,7 @@ from pathlib import Path
 if __package__:
     from .delivery import CODECS
     from .encoder_geometry import resolve_encoder
+    from .nvdec_probe import probe_nvdec
     from .sizing import resolve_target
     from .sparse_input import sparse_source
     from .sparse_propagate import select_writer
@@ -22,6 +23,7 @@ if __package__:
 else:
     from delivery import CODECS
     from encoder_geometry import resolve_encoder
+    from nvdec_probe import probe_nvdec
     from sizing import resolve_target
     from sparse_input import sparse_source
     from sparse_propagate import select_writer
@@ -161,38 +163,52 @@ def validate_source(v, decoder):
         )
     if decoder != "nvdec":
         return
+    if reason := nvdec_input_error(v):
+        raise ValueError(f"{reason}. Use --decoder cpu for this source.")
+
+
+def nvdec_input_error(v):
     if v["codec_name"] == "av1":
         if v["width"] % 2 or v["height"] % 2:
             # CUVID can resample into an even-sized surface. Cropping it
             # back does not reliably recover the original chroma samples.
-            raise ValueError(
-                "AV1 NVDEC requires even stored width and height. "
-                "Use --decoder cpu for this source."
-            )
+            return "AV1 NVDEC requires even stored width and height"
         if v.get("pix_fmt") not in ("yuv420p", "yuv420p10le"):
-            raise ValueError(
+            return (
                 f"AV1 NVDEC requires 8- or 10-bit 4:2:0, "
-                f"input is {v.get('pix_fmt', 'unspecified')}. "
-                "Use --decoder cpu for this source."
+                f"input is {v.get('pix_fmt', 'unspecified')}"
             )
-        return
+        return None
     if v["codec_name"] != "h264":
-        raise ValueError(
-            f"NVDEC input supports H.264 and AV1, got {v['codec_name']}. "
-            "Use --decoder cpu for this source."
-        )
+        return f"NVDEC input supports H.264 and AV1, got {v['codec_name']}"
     if needs_display_transform(v):
-        raise ValueError(
-            "Use --decoder cpu to normalize H.264 pixel aspect or orientation"
-        )
+        return "H.264 input needs CPU pixel aspect or orientation correction"
     # The H.264 adapter writes these exact tags into its raw pipe.
     for key, expected in H264_NVDEC_FORMAT.items():
         if v.get(key) != expected:
             actual = v.get(key, "unspecified")
-            raise ValueError(
-                f"H.264 NVDEC needs {key}={expected}, input is {actual}. "
-                "Use --decoder cpu for this source."
-            )
+            return f"H.264 NVDEC needs {key}={expected}, input is {actual}"
+    return None
+
+
+def select_decoder(model, source, v, env):
+    request = env.get("VSR_DECODER", "auto")
+    if request == "cpu":
+        return "cpu", None
+    if request not in ("auto", "nvdec"):
+        raise ValueError("Choose input decoder auto, cpu or nvdec")
+    if model in ("turbo", "seedvr2"):
+        reason = nvdec_input_error(v) or probe_nvdec(source, env)
+    else:
+        reason = f"{model} supports CPU input only"
+    if not reason:
+        return "nvdec", None
+    if request == "nvdec":
+        raise ValueError(
+            f"Cannot use --decoder nvdec: {reason}. "
+            "Use --decoder cpu for this source."
+        )
+    return "cpu", reason
 
 
 def audio_seek(start):
@@ -473,8 +489,7 @@ def main(model, source):
     v = video(tracks)
     start, end = os.getenv("VSR_START"), os.getenv("VSR_END")
     trim = start is not None or end is not None
-    decoder = os.environ.get("VSR_DECODER", "cpu")
-    validate_source(v, decoder)
+    validate_source(v, os.getenv("VSR_DECODER", "auto"))
     width, height = display_geometry(v)
     target_width, target_height = resolve_target(
         width,
@@ -482,19 +497,6 @@ def main(model, source):
         scale=os.getenv("VSR_SCALE"),
         target_size=os.getenv("VSR_TARGET_SIZE"),
     )
-    # OpenCV's bundled FFmpeg lacks a working software AV1 decoder here.
-    # Keep the measured H.264/HEVC path for normal square-pixel material.
-    if decoder == "nvdec":
-        ffmpeg_input = v["codec_name"] == "av1"
-        input_label = "RTX NVDEC"
-    else:
-        ffmpeg_input = needs_display_transform(v) or v["codec_name"] not in (
-            "h264",
-            "hevc",
-        )
-        input_label = "FFmpeg CPU" if ffmpeg_input else "OpenCV CPU"
-    if model == "sparse":
-        input_label = "FFmpeg CPU"
     raw_rate = v.get("avg_frame_rate", "0/0")
     rate = Fraction(v["r_frame_rate"] if raw_rate == "0/0" else raw_rate)
     if rate <= 0:
@@ -516,6 +518,40 @@ def main(model, source):
         )
     else:
         count, first_pts = timestamps(source, v, rate)
+    env = dict(
+        os.environ,
+        JOB_WIDTH=str(width),
+        JOB_HEIGHT=str(height),
+        JOB_TARGET_WIDTH=str(target_width),
+        JOB_TARGET_HEIGHT=str(target_height),
+        JOB_RATE=str(rate),
+        JOB_COUNT=str(count),
+        JOB_INPUT_CODEC=v["codec_name"],
+        JOB_INPUT_PIX_FMT=v.get("pix_fmt", ""),
+        JOB_INPUT_COLOR_RANGE=v.get("color_range", ""),
+        **clip_env,
+    )
+    decoder, fallback = select_decoder(model, source, v, env)
+    if decoder == "nvdec":
+        ffmpeg_input = v["codec_name"] == "av1"
+        input_label = "RTX NVDEC"
+    else:
+        # OpenCV's bundled FFmpeg lacks software AV1 and does not normalize
+        # the pixel aspect ratio. Sparse uses FFmpeg for every input.
+        ffmpeg_input = (
+            model == "sparse"
+            or needs_display_transform(v)
+            or v["codec_name"] not in ("h264", "hevc")
+        )
+        input_label = "FFmpeg CPU" if ffmpeg_input else "OpenCV CPU"
+    env.update(
+        VSR_DECODER=decoder, JOB_FFMPEG_INPUT="1" if ffmpeg_input else "0"
+    )
+    if fallback:
+        print(
+            f"Input decoder auto selected {input_label}: {fallback}",
+            flush=True,
+        )
     print(
         f"Input {v['codec_name']} {v['width']}x{v['height']} stored "
         f"(SAR {v.get('sample_aspect_ratio') or 'unspecified'}), "
@@ -540,21 +576,7 @@ def main(model, source):
         encoder, split = select_writer(*encoder_args)
     else:
         encoder = resolve_encoder(*encoder_args)
-    env = dict(
-        os.environ,
-        VSR_ENCODER=encoder,
-        JOB_WIDTH=str(width),
-        JOB_HEIGHT=str(height),
-        JOB_TARGET_WIDTH=str(target_width),
-        JOB_TARGET_HEIGHT=str(target_height),
-        JOB_RATE=str(rate),
-        JOB_COUNT=str(count),
-        JOB_INPUT_CODEC=v["codec_name"],
-        JOB_INPUT_PIX_FMT=v.get("pix_fmt", ""),
-        JOB_INPUT_COLOR_RANGE=v.get("color_range", ""),
-        JOB_FFMPEG_INPUT="1" if ffmpeg_input else "0",
-        **clip_env,
-    )
+    env["VSR_ENCODER"] = encoder
     if model == "sparse":
         env["JOB_SPARSE_SPLIT"] = "1" if split else "0"
     encoding = WORK / "video.mp4"
