@@ -941,17 +941,17 @@ def execute(args, opts, stdout, stderr):
                 if job.preview:
                     from .compare import render_preview
 
-                    with staged_output(job.preview, force) as candidate:
-                        time_options = {
-                            k: job.settings[k]
-                            for k in ("start", "end")
-                            if k in job.settings
-                        }
-                        render_preview(
-                            job.source,
-                            renders,
-                            candidate,
-                            report,
-                            **time_options,
-                        )
+                    time_options = {
+                        k: job.settings[k]
+                        for k in ("start", "end")
+                        if k in job.settings
+                    }
+                    render_preview(
+                        job.source,
+                        renders,
+                        job.preview,
+                        report,
+                        force=force,
+                        **time_options,
+                    )
                     print(job.preview, file=stdout, flush=True)

@@ -136,9 +136,12 @@ def test_cancel_during_finalization_removes_stage(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("checked", [True, False])
-def test_preview_monitor_failure_reports_only_verified_comparison(
-    tmp_path, monkeypatch, checked
+@pytest.mark.parametrize(
+    ("checked", "publish_conflict"),
+    [(False, False), (True, False), (True, True)],
+)
+def test_preview_failure_reports_only_verified_comparison(
+    tmp_path, monkeypatch, checked, publish_conflict
 ):
     source, render, destination = [
         tmp_path / name for name in ("source.mp4", "render.mp4", "out.mp4")
@@ -147,25 +150,32 @@ def test_preview_monitor_failure_reports_only_verified_comparison(
     render.touch()
 
     def monitor(command, *args):
-        (work,) = candidate.parent.iterdir()
-        assert work.is_dir()
+        (work,) = tmp_path.glob(".sne-upscale-*")
         assert runner.mount(work, "/output", True)[1] in command
         partial = work / "preview.mp4"
         partial.write_bytes(b"comparison")
         if checked:
             partial.replace(work / "verified.mp4")
+        if publish_conflict:
+            destination.write_bytes(b"concurrent output")
+            return
         raise RuntimeError("comparison worker disconnected")
 
     monkeypatch.setattr(runner, "monitor", monitor)
-    with (
-        pytest.raises(RuntimeError, match="disconnected") as error,
-        runner.staged_output(destination, False) as candidate,
-    ):
-        compare.render_preview(source, [("turbo", render)], candidate, print)
+    message = "File exists" if publish_conflict else "disconnected"
+    with pytest.raises(RuntimeError, match=message) as error:
+        compare.render_preview(
+            source, [("turbo", render)], destination, print
+        )
     if checked:
+        (work,) = tmp_path.glob(".sne-upscale-*")
+        candidate = work / "verified.mp4"
         assert f"Verified output MP4: {candidate}" in str(error.value)
         assert candidate.read_bytes() == b"comparison"
     else:
-        assert not candidate.parent.exists()
+        assert not list(tmp_path.glob(".sne-upscale-*"))
         assert "Preserved files" not in str(error.value)
-    assert not destination.exists()
+    if publish_conflict:
+        assert destination.read_bytes() == b"concurrent output"
+    else:
+        assert not destination.exists()

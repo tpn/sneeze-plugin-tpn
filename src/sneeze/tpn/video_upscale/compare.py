@@ -5,7 +5,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 import uuid
 from fractions import Fraction
 from pathlib import Path
@@ -32,13 +31,14 @@ def render_preview(
     staged: Path,
     report,
     *,
+    force=False,
     start=None,
     end=None,
 ):
-    from .runner import DOCKER, IMAGE, monitor, mount
+    from .runner import DOCKER, IMAGE, monitor, mount, staged_output
 
-    if not staged.is_absolute() or os.path.lexists(staged):
-        raise ValueError(f"Comparison requires a new absolute path: {staged}")
+    if not staged.is_absolute():
+        raise ValueError(f"Comparison requires an absolute path: {staged}")
     models = [model for model, _ in renders]
     if (
         not 1 <= len(models) <= len(LABELS)
@@ -67,8 +67,8 @@ def render_preview(
     for i, path in enumerate(paths):
         cmd += mount(path.resolve(strict=True), f"/input/{i}")
     report("Rendering the labeled side-by-side comparison…")
-    with tempfile.TemporaryDirectory(dir=staged.parent) as work:
-        cmd += mount(work, "/output", True)
+    with staged_output(staged, force) as candidate:
+        cmd += mount(candidate.parent, "/output", True)
         cmd += [
             "--entrypoint",
             "python3",
@@ -77,14 +77,7 @@ def render_preview(
             "/worker/compare.py",
             *models,
         ]
-        verified = Path(work) / "verified.mp4"
-        try:
-            monitor(cmd, name, report, False)
-        except Exception:
-            if verified.is_file():
-                os.link(verified, staged)
-            raise
-        os.link(verified, staged)
+        monitor(cmd, name, report, False)
 
 
 def audio(tracks):

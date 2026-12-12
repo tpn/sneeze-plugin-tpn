@@ -521,11 +521,10 @@ def test_comparison_reserved_before_rendering(source, tmp_path):
         runner.plan([source], {"compare": True, "output": collision})
 
 
-def test_preview_failure_preserves_completed_renders(
-    source, tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("fail", [False, True])
+def test_preview_force_replaces_only_after_verification(
+    source, tmp_path, monkeypatch, capsys, fail
 ):
-    from sneeze.tpn.video_upscale import compare
-
     def worker(job, stage, name):
         script = (
             "from pathlib import Path\n"
@@ -535,24 +534,38 @@ def test_preview_failure_preserves_completed_renders(
         )
         return [sys.executable, "-c", script, str(stage / "verified.mp4")]
 
-    def failing_preview(path, renders, candidate, report):
-        assert path == source
-        assert all(output.is_file() for _, output in renders)
-        candidate.with_name("preview.mp4").write_bytes(b"incomplete")
-        raise RuntimeError("Preview failed")
+    monitor = runner.monitor
+
+    def fake_preview(command, name, report, verbose):
+        if not name.startswith("sne-preview-"):
+            return monitor(command, name, report, verbose)
+        assert all(job.output.is_file() for job in jobs)
+        (stage,) = tmp_path.glob(".sne-upscale-*")
+        assert runner.mount(stage, "/output", True)[1] in command
+        preview = stage / "preview.mp4"
+        preview.write_bytes(b"comparison")
+        if fail:
+            raise RuntimeError("Preview failed")
+        preview.replace(stage / "verified.mp4")
 
     monkeypatch.setattr(runner, "LOCK", tmp_path / "gpu.lock")
     monkeypatch.setattr(runner, "container_command", worker)
-    monkeypatch.setattr(compare, "render_preview", failing_preview)
+    monkeypatch.setattr(runner, "monitor", fake_preview)
     opts = {"model": "both", "compare": True, "force": True, "quiet": True}
     jobs = runner.plan([source], opts)
     jobs[-1].preview.write_bytes(b"original")
-    with pytest.raises(RuntimeError, match="Preview failed"):
+    expected = [str(job.output) for job in jobs]
+    if fail:
+        with pytest.raises(RuntimeError, match="Preview failed"):
+            runner.execute([source], opts, sys.stdout, sys.stderr)
+        assert jobs[-1].preview.read_bytes() == b"original"
+    else:
         runner.execute([source], opts, sys.stdout, sys.stderr)
+        assert jobs[-1].preview.read_bytes() == b"comparison"
+        expected.append(str(jobs[-1].preview))
     out, err = capsys.readouterr()
-    assert out.splitlines() == [str(job.output) for job in jobs]
+    assert out.splitlines() == expected
     assert not err
-    assert jobs[-1].preview.read_bytes() == b"original"
     assert not list(tmp_path.glob(".sne-upscale-*"))
 
 
