@@ -46,7 +46,10 @@ class UpscaleVideo(InvariantAwareCommand):
     class OutputArg(StringInvariant):
         _arg = "-o/--output"
         _metavar = "FILE"
-        _help = "Set the output MP4 path for a single render."
+        _help = (
+            "Set the output MP4 path for a single render. If finalization "
+            "fails, the error gives the path to the completed video."
+        )
         _mandatory = False
 
     class OutputDirArg(StringInvariant):

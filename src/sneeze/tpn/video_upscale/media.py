@@ -356,7 +356,16 @@ def aac_encoding_options(stream):
 
 
 def finalize_audio(
-    silent, source, dest, audio, codecs, start, duration, *, trim=False
+    silent,
+    source,
+    dest,
+    audio,
+    codecs,
+    start,
+    duration,
+    *,
+    trim=False,
+    muxing=None,
 ):
     # Live video is fragmented. Give the finished MP4 a normal seek index
     # even when it has no audio. Both mux paths copy the encoded video.
@@ -407,8 +416,10 @@ def finalize_audio(
     for i, codec in enumerate(codecs):
         cmd.extend([f"-c:a:{i}", codec])
         track = audio[i]
-        if codec == "copy" and "clip_end" in track and (
-            trim or "duration_ts" not in track
+        if (
+            codec == "copy"
+            and "clip_end" in track
+            and (trim or "duration_ts" not in track)
         ):
             # Delayed MP4 and Matroska tracks can omit the final packet's
             # duration. Keep its decoded tail across a lossless remux.
@@ -438,9 +449,19 @@ def finalize_audio(
                 f"asettb=1/sr,asetpts=PTS-({left}),aresample=first_pts=0"
             )
             cmd.extend([f"-filter:a:{i}", filters])
-    subprocess.run(
-        [*cmd, dest], check=True, stderr=subprocess.PIPE, text=True
-    )
+    try:
+        subprocess.run(
+            [*cmd, muxing or dest],
+            check=True,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except subprocess.CalledProcessError:
+        if muxing is not None:
+            muxing.unlink(missing_ok=True)
+        raise
+    if muxing is not None:
+        muxing.replace(dest)
 
 
 def main(model, source):
@@ -536,8 +557,7 @@ def main(model, source):
     )
     if model == "sparse":
         env["JOB_SPARSE_SPLIT"] = "1" if split else "0"
-    silent = WORK / "video.mp4"
-    dest = WORK / "verified.mp4"
+    encoding = WORK / "video.mp4"
     with ExitStack() as inputs:
         model_source = source
         if model == "sparse":
@@ -565,15 +585,18 @@ def main(model, source):
                 "-u",
                 SCRIPTS / f"{model}.py",
                 model_source,
-                silent,
+                encoding,
             ],
             env=env,
             check=True,
         )
+        # These names also tell the host which files survived a failed job.
+        silent = encoding.replace(WORK / "rendered.mp4")
     print(
         "Finalizing MP4 and checking video timing and audio tracks…",
         flush=True,
     )
+    dest = WORK / "unverified.mp4"
     finalize_audio(
         silent,
         source,
@@ -583,6 +606,7 @@ def main(model, source):
         first_pts,
         count / rate,
         trim=trim,
+        muxing=WORK / "muxing.mp4",
     )
     out = streams(dest)
     w = video(out)
@@ -595,19 +619,24 @@ def main(model, source):
             f"Expected {video_codec} ({video_tag}), got "
             f"{w.get('codec_name')} ({w.get('codec_tag_string')})"
         )
-    if (
-        (w["width"], w["height"], frames)
-        != (target_width, target_height, count)
-        or first != 0
-        or Fraction(w["avg_frame_rate"]) != rate
-        or pixel_aspect_ratio(w) != 1
-        or display_geometry(w) != (w["width"], w["height"])
-        or any(w.get(k) != expected for k, expected in OUTPUT_FORMAT.items())
-    ):
-        raise ValueError(
-            f"Output video verification failed: {w['width']}x{w['height']}, "
-            f"{frames} frames at {w.get('avg_frame_rate')}, first PTS {first}"
-        )
+    target = (target_width, target_height)
+    checks = [
+        ("stored size", target, (w["width"], w["height"])),
+        ("display size", target, display_geometry(w)),
+        ("frame count", count, frames),
+        ("first PTS", 0, first),
+        ("average frame rate", rate, Fraction(w["avg_frame_rate"])),
+        ("pixel aspect ratio", 1, pixel_aspect_ratio(w)),
+    ]
+    checks.extend((k, value, w.get(k)) for k, value in OUTPUT_FORMAT.items())
+    mismatches = [
+        f"{field} expected {expected}, got {actual}"
+        for field, expected, actual in checks
+        if actual != expected
+    ]
+    if mismatches:
+        details = ", ".join(mismatches)
+        raise ValueError(f"Output video verification failed: {details}")
     got = [t["codec_name"] for t in out if t["codec_type"] == "audio"]
     expected = [
         codec if codec == "aac" else track["codec_name"]
@@ -617,6 +646,7 @@ def main(model, source):
         raise ValueError(
             f"Output audio verification expected {expected}, got {got}"
         )
+    dest.replace(WORK / "verified.mp4")
     print(
         f"Verified {w['width']}x{w['height']}, {frames} frames "
         f"at {rate} fps, "

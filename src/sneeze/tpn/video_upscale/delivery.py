@@ -22,6 +22,7 @@ def encoder_filter(backend, codec, width, height):
 def encoder_options(
     backend, codec, qp, preset, rate, *, live=False, width=None, height=None
 ):
+    rate = Fraction(rate)
     name, tag = CODECS[codec]
     if backend == "nvenc":
         if codec == "av1":
@@ -99,6 +100,8 @@ def encoder_options(
     if live:
         # Flush a complete, independently decodable group about every half
         # second of rendered footage, at most 16 frames.
-        gop = max(1, min(16, round(Fraction(rate) / 2)))
+        gop = max(1, min(16, round(rate / 2)))
         options += ["-g", str(gop)]
-    return [*options, "-tag:v", tag]
+    # FFmpeg's default encoder clock approximates some large CFR rationals.
+    # Keep one encoder tick per source frame through the final MP4 remux.
+    return [*options, "-enc_time_base:v", str(1 / rate), "-tag:v", tag]

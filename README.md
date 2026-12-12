@@ -47,6 +47,10 @@ sne pv --start 1:17 --end +60 -o clip-h264.mp4 input.mov
 sne uv -m turbo --lookahead 2 --decoder nvdec -o clip-2x.mp4 clip-h264.mp4
 ```
 
+Preparation makes the H.264 stream eligible for hardware decoding. Pass
+`--decoder nvdec` on the upscale command to use the codec GPU for input.
+The default `--decoder auto` uses CPU input even for prepared files.
+
 For a whole file, `sne pv input.mov` writes `input-compatible.mp4` beside
 the source. The preset selects the first video other than cover art and
 encodes the first audio track as AAC at 192 kb/s when it overlaps the
@@ -135,6 +139,11 @@ Jobs run sequentially. The command reports model progress and end-to-end
 fps on stderr and prints completed output paths on stdout. Use `-q` for
 paths alone or `-v` for full worker logs. Audio defaults to stream copy
 with AAC fallback. By default, Sneeze publishes each MP4 after verification.
+If finalization fails after inference, the error prints the paths to the
+completed files in a staging directory beside the requested output.
+`rendered.mp4` is the video-only encode. `unverified.mp4` is the MP4
+that reached verification, with the requested audio if present. You can
+inspect these files with `ffprobe` or remux them without repeating inference.
 See `sne uv --help` for codec, audio and model-specific options.
 
 Press Ctrl-C to cancel the command and its queued jobs. During a render

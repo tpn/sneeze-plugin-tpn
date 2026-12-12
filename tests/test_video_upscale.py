@@ -473,6 +473,16 @@ def test_sparse_stage_messages_are_visible_before_frame_progress():
     assert "2/2 frames (100%)" in messages[-1]
 
 
+def test_progress_reaches_100_percent_only_on_the_last_frame():
+    script = "for n in (30573, 30588): print(f'VSR_PROGRESS {n} 30588')"
+    messages = []
+    runner.monitor(
+        [sys.executable, "-c", script], "turbo", messages.append, False
+    )
+    assert "30573/30588 frames (99%)" in messages[0]
+    assert "30588/30588 frames (100%)" in messages[1]
+
+
 def test_comparison_reserved_before_rendering(source, tmp_path):
     out = tmp_path / "renders"
     options = {"model": "both", "compare": True, "output_dir": out}

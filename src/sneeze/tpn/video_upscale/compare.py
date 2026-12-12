@@ -172,6 +172,8 @@ def encode(
         "1:a?",
         "-fps_mode",
         "passthrough",
+        "-enc_time_base:v",
+        str(1 / rate),
         "-c:v",
         "libx264",
         "-threads",

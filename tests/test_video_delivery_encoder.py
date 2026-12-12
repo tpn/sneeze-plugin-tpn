@@ -86,6 +86,42 @@ def decode(path, limit=1):
     ).stdout
 
 
+def test_large_rational_rate_survives_hevc_encode_and_audio_remux(
+    tmp_path, monkeypatch
+):
+    require_media("cpu")
+    from sneeze.tpn.video_upscale import media
+    from sneeze.tpn.video_upscale.worker_io import FFmpegEncoder
+
+    # The default FFmpeg encoder clock reduces this to 305005/10177.
+    rate = Fraction(73411200, 2449487)
+    count = 45
+    monkeypatch.setenv("VSR_CODEC", "hevc")
+    silent = tmp_path / "video.mp4"
+    writer = FFmpegEncoder(silent, "cpu", 32, 32, rate)
+    try:
+        for _ in range(count):
+            writer.append_data(bytes(32 * 32 * 3))
+    finally:
+        writer.close()
+    source = tmp_path / "audio.m4a"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", source],
+        check=True,
+    )
+    dest = tmp_path / "output.mp4"
+    tracks = media.streams(source)
+    media.finalize_audio(
+        silent, source, dest, tracks, ["copy"], 0, count / rate
+    )
+    result = media.streams(dest)
+    assert [s["codec_name"] for s in result] == ["hevc", "aac"]
+    info = media.video(result)
+    assert Fraction(info["avg_frame_rate"]) == rate
+    assert media.timestamps(dest, info, rate) == (count, 0)
+    assert info["duration_ts"] * Fraction(info["time_base"]) == count / rate
+
+
 @pytest.mark.parametrize("codec,tag", [("hevc", "hvc1"), ("av1", "av01")])
 @pytest.mark.parametrize("backend", ["cpu", "nvenc"])
 @pytest.mark.parametrize("live", [False, True])
