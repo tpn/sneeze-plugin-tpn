@@ -2,10 +2,11 @@
 # Copyright (c) 2026 Trent Nelson
 
 import subprocess
+import sys
 
 import pytest
 
-from sneeze.tpn.video_upscale import media, runner
+from sneeze.tpn.video_upscale import compare, media, runner
 
 
 @pytest.mark.parametrize("failure", ["mux", "verification"])
@@ -90,6 +91,40 @@ def test_publish_failure_preserves_verified_video(tmp_path):
     assert destination.read_bytes() == b"created by another job"
 
 
+@pytest.mark.parametrize(
+    ("last_action", "message"),
+    [
+        ("sys.exit(7)", "Video worker exited 7"),
+        ("print('VSR_PROGRESS invalid 2')", "invalid literal"),
+        ("print('VSR_PROGRESS 1 2')", "Incomplete video worker progress"),
+    ],
+)
+def test_verified_silent_output_survives_monitor_failure(
+    tmp_path, last_action, message
+):
+    destination = tmp_path / "output.mp4"
+    with (
+        pytest.raises(RuntimeError, match=message) as error,
+        runner.staged_output(destination, False) as candidate,
+    ):
+        script = (
+            "import sys\nfrom pathlib import Path\n"
+            "verified = Path(sys.argv[1])\n"
+            "silent = verified.with_name('unverified.mp4')\n"
+            "silent.write_bytes(b'checked silent MP4')\n"
+            "silent.replace(verified)\n" + last_action
+        )
+        runner.monitor(
+            [sys.executable, "-c", script, str(candidate)],
+            "test-worker",
+            lambda _: None,
+            False,
+        )
+    assert f"Verified output MP4: {candidate}" in str(error.value)
+    assert candidate.read_bytes() == b"checked silent MP4"
+    assert not destination.exists()
+
+
 def test_cancel_during_finalization_removes_stage(tmp_path):
     destination = tmp_path / "output.mp4"
     with (
@@ -99,3 +134,38 @@ def test_cancel_during_finalization_removes_stage(tmp_path):
         candidate.with_name("rendered.mp4").write_bytes(b"complete video")
         raise KeyboardInterrupt
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("checked", [True, False])
+def test_preview_monitor_failure_reports_only_verified_comparison(
+    tmp_path, monkeypatch, checked
+):
+    source, render, destination = [
+        tmp_path / name for name in ("source.mp4", "render.mp4", "out.mp4")
+    ]
+    source.touch()
+    render.touch()
+
+    def monitor(command, *args):
+        (work,) = candidate.parent.iterdir()
+        assert work.is_dir()
+        assert runner.mount(work, "/output", True)[1] in command
+        partial = work / "preview.mp4"
+        partial.write_bytes(b"comparison")
+        if checked:
+            partial.replace(work / "verified.mp4")
+        raise RuntimeError("comparison worker disconnected")
+
+    monkeypatch.setattr(runner, "monitor", monitor)
+    with (
+        pytest.raises(RuntimeError, match="disconnected") as error,
+        runner.staged_output(destination, False) as candidate,
+    ):
+        compare.render_preview(source, [("turbo", render)], candidate, print)
+    if checked:
+        assert f"Verified output MP4: {candidate}" in str(error.value)
+        assert candidate.read_bytes() == b"comparison"
+    else:
+        assert not candidate.parent.exists()
+        assert "Preserved files" not in str(error.value)
+    assert not destination.exists()

@@ -455,7 +455,7 @@ def test_execute_progress_and_atomic_replacement(
             sys.executable,
             "-c",
             script,
-            str(Path(stage) / "verified.mp4"),
+            str(Path(stage) / ("video.mp4" if fail else "verified.mp4")),
         ]
 
     monkeypatch.setattr(runner, "container_command", worker)
@@ -538,7 +538,7 @@ def test_preview_failure_preserves_completed_renders(
     def failing_preview(path, renders, candidate, report):
         assert path == source
         assert all(output.is_file() for _, output in renders)
-        candidate.write_bytes(b"incomplete")
+        candidate.with_name("preview.mp4").write_bytes(b"incomplete")
         raise RuntimeError("Preview failed")
 
     monkeypatch.setattr(runner, "LOCK", tmp_path / "gpu.lock")
@@ -553,6 +553,7 @@ def test_preview_failure_preserves_completed_renders(
     assert out.splitlines() == [str(job.output) for job in jobs]
     assert not err
     assert jobs[-1].preview.read_bytes() == b"original"
+    assert not list(tmp_path.glob(".sne-upscale-*"))
 
 
 @pytest.mark.parametrize("depth", range(5))

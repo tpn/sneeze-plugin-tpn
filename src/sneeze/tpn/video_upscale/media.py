@@ -387,7 +387,7 @@ def finalize_audio(
     # even when it has no audio. Both mux paths copy the encoded video.
     if not codecs:
         if os.getenv("VSR_LIVE") != "1":
-            silent.rename(dest)
+            silent.replace(dest)
             return
         # --audio drop can leave source tracks in the input metadata.
         audio = []

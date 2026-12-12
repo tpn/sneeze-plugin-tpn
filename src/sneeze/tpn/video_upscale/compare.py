@@ -77,8 +77,14 @@ def render_preview(
             "/worker/compare.py",
             *models,
         ]
-        monitor(cmd, name, report, False)
-        os.link(Path(work) / "preview.mp4", staged)
+        verified = Path(work) / "verified.mp4"
+        try:
+            monitor(cmd, name, report, False)
+        except Exception:
+            if verified.is_file():
+                os.link(verified, staged)
+            raise
+        os.link(verified, staged)
 
 
 def audio(tracks):
@@ -90,7 +96,11 @@ def audio(tracks):
 
 
 def encode(
-    models, input_dir=Path("/input"), destination=Path("/output/preview.mp4")
+    models,
+    input_dir=Path("/input"),
+    destination=Path("/output/preview.mp4"),
+    *,
+    verified=None,
 ):
     tracks = streams(input_dir / "1")
     ref = video(tracks)
@@ -219,6 +229,8 @@ def encode(
         raise RuntimeError(
             "Comparison frame count, size, rate or audio changed"
         )
+    if verified is not None:
+        destination.replace(verified)
     print(
         f"Verified comparison {result['width']}x{result['height']}, "
         f"{frames} frames at {rate} fps, {len(audio(out))} audio track(s).",
@@ -227,4 +239,4 @@ def encode(
 
 
 if __name__ == "__main__":
-    encode(sys.argv[1:])
+    encode(sys.argv[1:], verified=Path("/output/verified.mp4"))

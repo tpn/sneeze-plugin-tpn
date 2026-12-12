@@ -799,22 +799,21 @@ def staged_output(destination, force, live_report=None):
         stage = Path(tempfile.mkdtemp(prefix=".sne-upscale-", dir=directory))
         cleanup.callback(shutil.rmtree, stage)
         candidate = stage / "verified.mp4"
-        verified = False
         try:
             with publish_output(candidate, destination, force, live_report):
                 yield candidate
-                verified = True
         except Exception as exc:
+            # Both workers promote verified.mp4 only after their checks pass.
+            # This survives a lost exit status or a host progress error.
             saved = [
                 f"{label}: {stage / filename}"
                 for filename, label in (
+                    ("verified.mp4", "Verified output MP4"),
                     ("unverified.mp4", "Unverified output MP4"),
                     ("rendered.mp4", "Video-only render"),
                 )
                 if (stage / filename).is_file()
             ]
-            if verified and candidate.is_file():
-                saved.insert(0, f"Verified output MP4: {candidate}")
             if saved:
                 # Keep the bind mount's files in place, even on a full disk.
                 cleanup.pop_all()
