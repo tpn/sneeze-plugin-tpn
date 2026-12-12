@@ -103,5 +103,6 @@ def encoder_options(
         gop = max(1, min(16, round(rate / 2)))
         options += ["-g", str(gop)]
     # FFmpeg's default encoder clock approximates some large CFR rationals.
-    # Keep one encoder tick per source frame through the final MP4 remux.
-    return [*options, "-enc_time_base:v", str(1 / rate), "-tag:v", tag]
+    # FFmpeg parses num:den as integers and num/den as a floating expression.
+    time_base = f"{rate.denominator}:{rate.numerator}"
+    return [*options, "-enc_time_base:v", time_base, "-tag:v", tag]

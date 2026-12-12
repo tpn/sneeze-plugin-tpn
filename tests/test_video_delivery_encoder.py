@@ -86,15 +86,18 @@ def decode(path, limit=1):
     ).stdout
 
 
+@pytest.mark.parametrize(
+    "rate", [Fraction(73411200, 2449487), Fraction(300000000, 10010011)]
+)
 def test_large_rational_rate_survives_hevc_encode_and_audio_remux(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, rate
 ):
     require_media("cpu")
     from sneeze.tpn.video_upscale import media
     from sneeze.tpn.video_upscale.worker_io import FFmpegEncoder
 
-    # The default FFmpeg encoder clock reduces this to 305005/10177.
-    rate = Fraction(73411200, 2449487)
+    # The default clock rounds the first rate. Even an explicit clock
+    # rounds the second if FFmpeg receives a floating-point expression.
     count = 45
     monkeypatch.setenv("VSR_CODEC", "hevc")
     silent = tmp_path / "video.mp4"
