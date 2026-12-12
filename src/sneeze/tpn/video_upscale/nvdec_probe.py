@@ -19,24 +19,37 @@ def probe_nvdec(source, env):
         str(Path(__file__).resolve()),
         str(source),
     ]
-    try:
-        result = subprocess.run(
-            args,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",
-        )
-    except OSError as exc:
-        return str(exc)
-    if result.returncode == 0:
-        return None
-    if result.returncode in (124, 137):
-        return "NVDEC did not return a frame within 30 seconds"
-    # FFmpeg prints the underlying hardware error ahead of secondary pipe
-    # or OpenCV errors. Keep the reason short enough for the job summary.
-    lines = result.stderr.strip().splitlines()
+    timed_out = "NVDEC did not return a frame within 30 seconds"
+    # Retain the beginning of FFmpeg's diagnostics in a bounded pipe. A
+    # wedged descendant can keep its end open after GNU timeout exits.
+    # Neither the writer nor the host waits for that pipe to drain or close.
+    read_fd, write_fd = os.pipe()
+    with (
+        os.fdopen(read_fd, "rb", buffering=0) as errors,
+        os.fdopen(write_fd, "wb", buffering=0) as stderr,
+    ):
+        os.set_blocking(read_fd, False)
+        os.set_blocking(write_fd, False)
+        try:
+            result = subprocess.run(
+                args,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr,
+                timeout=35,
+            )
+        except subprocess.TimeoutExpired:
+            return timed_out
+        except OSError as exc:
+            return str(exc)
+        if result.returncode == 0:
+            return None
+        # A timeout that needs SIGKILL can report shell status 137 or be
+        # killed with its own process group (subprocess return code -9).
+        if result.returncode in (124, 137, -9):
+            return timed_out
+        log = errors.read(1024) or b""
+    lines = log.decode(errors="replace").strip().splitlines()
     if not lines:
         return f"NVDEC probe exited {result.returncode}"
     first = lines[0]
