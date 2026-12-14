@@ -44,6 +44,9 @@ async function viewer(t, data, options = {}) {
       if (route.request().resourceType() === 'document') {
         return route.fulfill({ path: file, contentType: 'text/html' });
       }
+      if (route.request().method() === 'HEAD' && options.headStatus) {
+        return route.fulfill({ status: options.headStatus(route.request().url()) });
+      }
       return route.fulfill({ status: 415, body: 'Unsupported media' });
     });
     await page.goto(site + '/reports/collection/');
@@ -217,6 +220,53 @@ test('Photos selection, cloud warning and versioned URL with zero reads before P
   await page.click('#play');
   await page.waitForSelector('#playError');
   await assertVersion('current');
+});
+
+test('stale and withdrawn streams explain recovery after Play', async t => {
+  const { page, requests } = await viewer(t, rows(2), {
+    hosted: true, headStatus: url => url.endsWith('rev0') ? 409 : 404,
+  });
+  await page.locator('.open').first().click();
+  assert.deepEqual(requests, []);
+  await page.click('#play');
+  await page.getByText(/Reopen the latest report/).waitFor();
+  assert.equal(await page.locator('#stream').isVisible(), false);
+  await page.click('#forward');
+  assert.equal(await page.locator('#stream').isVisible(), true);
+  await page.click('#play');
+  await page.getByText(/no longer available/).waitFor();
+  assert.equal(await page.locator('#stream').isVisible(), false);
+});
+
+test('a late status check cannot replace the next movie’s controls', async t => {
+  const { page } = await viewer(t, rows(2), { hosted: true });
+  await page.evaluate(() => {
+    window.fetch = () => new Promise(resolve => {
+      window.finishHead = () => resolve({ status: 409 });
+    });
+  });
+  await page.locator('.open').first().click();
+  await page.click('#play');
+  await page.waitForFunction(() => !!window.finishHead);
+  await page.click('#forward');
+  await page.evaluate(() => window.finishHead());
+  assert.equal(await page.locator('#stream').isVisible(), true);
+  assert.equal(await page.locator('#playError').isVisible(), false);
+});
+
+test('online files without known size need refresh, Photos can still stream', async t => {
+  const data = rows(2);
+  Object.assign(data[0], { cloud: 'iCloud Drive', size: null, status: 'online' });
+  Object.assign(data[1], { photoId: 'asset', size: null, status: 'online' });
+  const { page, requests } = await viewer(t, data, { hosted: true });
+  await page.locator('.open').first().click();
+  assert.equal(await page.locator('#play').isVisible(), false);
+  assert.equal(await page.locator('#stream').isVisible(), false);
+  assert.match(await page.locator('#playError').innerText(), /refresh the report/);
+  await page.click('#forward');
+  assert.equal(await page.locator('#play').isVisible(), true);
+  assert.match(await page.locator('#warning').innerText(), /size unknown/);
+  assert.deepEqual(requests, []);
 });
 
 test('standalone Photos has no direct playback, including Original', async t => {

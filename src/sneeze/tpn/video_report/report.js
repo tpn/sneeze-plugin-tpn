@@ -540,7 +540,9 @@
     info.parentElement.scrollTop = 0;
   }
 
+  let diagnostic;
   function stop() {
+    diagnostic?.abort();
     player.onloadedmetadata = player.onerror = null;
     player.pause();
     player.removeAttribute('src');
@@ -564,7 +566,8 @@
     const row = results[index];
     const movie = version === 'current' ? row : row.original || {};
     const frames = movie.frames || [];
-    const missing = ['missing', 'unavailable', 'error'].includes(status(row));
+    const needsRefresh = !row.photoId && status(row) === 'online' && row.size == null;
+    const missing = needsRefresh || ['missing', 'unavailable', 'error'].includes(status(row));
     const url = origin && !missing && origin + '/media/' +
       [report.id, row.id, version, row.revision].map(encodeURIComponent).join('/');
     const src = missing ? null : hosted ? url : localURL(row);
@@ -625,14 +628,16 @@
     };
     $('openServed').hidden = hosted || !reportLink || missing;
     if (reportLink) $('openServed').href = reportLink;
-    prompt.hidden = missing || !(row.cloud || row.photoId || status(row) === 'online');
+    const cloudWarning = !missing && (row.cloud || row.photoId || status(row) === 'online');
+    prompt.hidden = !cloudWarning;
     const bytes = row.photoId ? row.originalSize || movie.size : movie.size;
     prompt.textContent = 'Playing here or in an external player may download ' +
       (bytes ? 'up to ' + size(bytes) : 'this video (size unknown)') + '.';
     message.hidden = !!src;
-    message.textContent = missing ? 'Playback unavailable · ' + display(columns.get('status'), row) :
+    message.textContent = needsRefresh ? 'Download this file on the scanning computer, then refresh the report before playback.' :
+      missing ? 'Playback unavailable · ' + display(columns.get('status'), row) :
       row.photoId ? 'Play this version through the Mac’s server.' : 'No local file is available.';
-    function failed() {
+    async function failed() {
       if (player.hidden) return;
       stop();
       play.hidden = false;
@@ -640,8 +645,28 @@
       message.hidden = false;
       message.textContent = 'The browser couldn’t play this video. Check availability or try ' +
         (url ? 'the stream URL in an external player.' : 'the file path in an external player.');
+      if (!hosted) return;
+      // The media element hides HTTP status. Ask only after a failed Play,
+      // and ignore late answers after a retry, version change or navigation.
+      diagnostic = new AbortController();
+      const { signal } = diagnostic;
+      try {
+        const response = await fetch(url, { method: 'HEAD', signal, redirect: 'error' });
+        if (signal.aborted) return;
+        if (response.status === 409 || response.status === 404) {
+          message.textContent = response.status === 409
+            ? 'This video or its link changed. Reopen the latest report or refresh the scan.'
+            : 'This movie or report is no longer available. Check the source and reopen the report.';
+          stream.hidden = $('url').hidden = prompt.hidden = true;
+        } else if (response.status === 503) {
+          message.textContent = 'The server cannot access this movie right now. Check the source and try again.';
+        }
+      } catch { /* Keep the local fallback if the server is offline. */ }
     }
     play.onclick = () => {
+      diagnostic?.abort();
+      stream.hidden = !url;
+      prompt.hidden = !cloudWarning;
       message.hidden = play.hidden = still.hidden = true;
       player.hidden = false;
       player.onloadedmetadata = () => {
