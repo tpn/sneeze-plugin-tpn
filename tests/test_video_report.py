@@ -67,6 +67,38 @@ def clip(root, name="movie.mp4", data=b"short"):
     return path
 
 
+def test_finder_sidecars_ignored_even_when_supplied(run, tmp_path):
+    folder = tmp_path / "Movies"
+    movie = clip(folder)
+    sidecar = clip(folder, "._movie.mp4")
+    clip(folder, "._notes")
+    run(folder, sidecar, probe_all=True)
+    assert run.calls == [movie]
+    assert run.read()["roots"] == [str(folder)]
+    assert [r["name"] for r in run.read()["rows"]] == [movie.name]
+    assert sidecar.read_bytes() == b"short"
+
+
+@pytest.mark.parametrize("action", ["refresh", "render", "publish"])
+def test_old_finder_rows_disappear_without_processing(
+    run, tmp_path, monkeypatch, action
+):
+    folder = tmp_path / "Movies"
+    movie = clip(folder)
+    sidecar = clip(folder, "._movie.mp4")
+    with monkeypatch.context() as old:
+        old.setattr(scan, "finder_sidecar", lambda _: False)
+        run(folder)
+    assert len(run.calls) == 2
+    assert all(r["duplicate"] for r in run.read()["rows"])
+    run.calls.clear()
+    run(**{action: True})
+    assert not run.calls
+    (row,) = run.read()["rows"]
+    assert row["name"] == movie.name and not row.get("duplicate")
+    assert sidecar.read_bytes() == b"short"
+
+
 def test_overlaps_duplicates_moves_and_pruning(run, tmp_path, monkeypatch):
     a = clip(tmp_path / "Movies", "first #1.mp4")
     b = clip(tmp_path / "Movies", "second.mov")

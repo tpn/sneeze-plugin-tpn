@@ -32,6 +32,30 @@ def identity(path):
     return os.path.normcase(str(path))
 
 
+def finder_sidecar(path):
+    """AppleDouble metadata, including iCloud's placeholder spelling."""
+    return path.name.startswith("._") or cloud.logical_path(
+        path
+    ).name.startswith("._")
+
+
+def discard_sidecars(cat):
+    """Exclude old Finder rows from the pending report, never from disk."""
+    keys = [
+        key
+        for (key,) in cat.db.execute(
+            "SELECT identity FROM entries WHERE generation=? "
+            "AND instr(identity, '._') > 0",
+            (cat.pending,),
+        )
+        if not key.startswith(PHOTOS + "/")
+        and Path(key).name.startswith("._")
+    ]
+    for key in keys:
+        cat.remove(key)
+    return bool(keys)
+
+
 def inside_library(path):
     return any(
         p.suffix.lower() == ".photoslibrary" for p in (path, *path.parents)
@@ -112,7 +136,9 @@ def _list_folder(folder):
                         child = folder / entry.name
                         if not _skip(child):
                             dirs.append(child)
-                    elif not entry.is_symlink():
+                    elif not entry.is_symlink() and not finder_sidecar(
+                        folder / entry.name
+                    ):
                         files.append(entry.name)
                 except _ERRORS as exc:
                     issues.append(f"{entry.path}: {exc}")
@@ -289,6 +315,8 @@ def discover(
                     "this path to authorize it."
                 )
             if kind == "file":
+                if finder_sidecar(path):
+                    continue
                 if progress:
                     progress.files += 1
                 if cloud.logical_path(path) not in excluded:
@@ -400,6 +428,7 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
     cloud.protect()
     tools = media.Tools.find(s)
     recipe = [RECIPE, tools.ffprobe, tools.ffmpeg, tools.exiftool]
+    discard_sidecars(cat)
     refs = cat.index()
     prior = (
         dict(

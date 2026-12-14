@@ -13,7 +13,14 @@ from uuid import uuid4
 
 from . import catalog, cloud, daemon, registry, server
 from .catalog import encode
-from .scan import PHOTOS, confirmed_missing, inside_library, scan
+from .scan import (
+    PHOTOS,
+    confirmed_missing,
+    discard_sidecars,
+    finder_sidecar,
+    inside_library,
+    scan,
+)
 from .settings import settings
 
 ASSETS = Path(__file__).parent
@@ -125,6 +132,8 @@ def _roots(args, photos):
             kind = "directory"
             path = path.resolve(strict=True)
         elif path.is_file():
+            if finder_sidecar(path):
+                continue
             kind = "file"
             # Resolve the ancestry without opening a cloud-only leaf.
             path = path.parent.resolve(strict=True) / path.name
@@ -159,6 +168,7 @@ def _prune(cat, out):
     ):
         return False
     cat.begin([])
+    discard_sidecars(cat)
     for row in missing:
         if confirmed_missing(row):
             cat.remove(os.path.normcase(row["path"]))
@@ -187,6 +197,8 @@ def _generate(
         if not previous:
             raise ValueError("No completed scan. Use --resume.")
         cat.begin([])
+        if discard_sidecars(cat):
+            cat.annotate()
     else:
         if action == "refresh":
             roots = old_roots
@@ -214,8 +226,13 @@ def _generate(
                 root_types=root_types,
             )
         else:
+            discard_sidecars(cat)
             cat.annotate()
     roots = list(dict.fromkeys(old_roots + roots))
+    for root in list(roots):
+        if root_types.get(root) == "file" and finder_sidecar(Path(root)):
+            roots.remove(root)
+            del root_types[root]
     rows = cat.rows(cat.pending)
     if PHOTOS in roots:
         # Permission can change during the scan. Keep the checkpoint intact
