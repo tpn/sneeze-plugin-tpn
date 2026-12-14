@@ -243,7 +243,7 @@ def _start(root, options):
             for entry in env["PYTHONPATH"].split(os.pathsep)
             if entry
         )
-    env["SNEEZE_DATA_DIR"] = str(Path(config.SNEEZE_DATA_DIR).absolute())
+    env["SNEEZE_DATA_DIR"] = options["data_dir"]
     env["SNEEZE_RUN_DIR"] = str(Path(config.SNEEZE_RUN_DIR).absolute())
     proc = subprocess.Popen(
         [sys.executable, "-P", "-m", "sneeze.tpn.video_report.daemon"],
@@ -308,9 +308,8 @@ def _stop(root, status):
         time.sleep(0.1)
 
 
-def control(action, settings, out):
-    if action not in ("serve", "stop", "restart", "status"):
-        raise ValueError("Invalid server action")
+@contextmanager
+def _controller():
     root = _runtime()
     with _lock(root / "control.lock", wait=30) as acquired:
         if not acquired:
@@ -318,43 +317,64 @@ def control(action, settings, out):
         status = _state(root) if _active(root) else None
         if status is not None and status.get("phase") != "ready":
             raise RuntimeError("Viewer is still starting or stopping")
+        yield root, status
+
+
+def _options(settings):
+    options = {
+        name: getattr(settings, name)
+        for name in ("tls", "host", "public_host", "port")
+    }
+    # Reuse only a worker reading this CLI's publication registry.
+    options["data_dir"] = str(Path(config.SNEEZE_DATA_DIR).resolve())
+    options["ffprobe"] = (
+        executable(getattr(settings, "ffprobe", "ffprobe"), optional=True)
+        or ""
+    )
+    for name in ("cert", "key"):
+        path = getattr(settings, name)
+        options[name] = (
+            str(Path(path).expanduser().absolute()) if path else ""
+        )
+    return options
+
+
+def _check_listener(status, options):
+    if not status.get("bound") or status.get("config") != _fingerprint(
+        options
+    ):
+        raise RuntimeError(
+            "Viewer already running with other settings. "
+            "Use --restart to reload them."
+        )
+    try:
+        _verify(status["bound"], SimpleNamespace(**options))
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise RuntimeError(
+            "Viewer verification failed. Check TLS and --restart."
+        ) from exc
+
+
+@contextmanager
+def publication(settings):
+    """Exclude listener changes while making a generation visible."""
+    with _controller() as (_, status):
+        if status:
+            _check_listener(status, _options(settings))
+        yield
+
+
+def control(action, settings, out):
+    if action not in ("serve", "stop", "restart", "status"):
+        raise ValueError("Invalid server action")
+    with _controller() as (root, status):
         if status and action in ("stop", "restart"):
             _stop(root, status)
             status = None
         if action in ("serve", "restart"):
-            options = {
-                name: getattr(settings, name)
-                for name in ("tls", "host", "public_host", "port")
-            }
-            options["ffprobe"] = (
-                executable(
-                    getattr(settings, "ffprobe", "ffprobe"), optional=True
-                )
-                or ""
-            )
-            for name in ("cert", "key"):
-                path = getattr(settings, name)
-                options[name] = (
-                    str(Path(path).expanduser().absolute()) if path else ""
-                )
+            options = _options(settings)
             if status:
-                if not status.get("bound") or status.get(
-                    "config"
-                ) != _fingerprint(options):
-                    raise RuntimeError(
-                        "Viewer already running with other settings. "
-                        "Use --restart to reload them."
-                    )
-                try:
-                    _verify(status["bound"], SimpleNamespace(**options))
-                except (
-                    OSError,
-                    ValueError,
-                    http.client.HTTPException,
-                ) as exc:
-                    raise RuntimeError(
-                        "Viewer verification failed. Check TLS and --restart."
-                    ) from exc
+                _check_listener(status, options)
             else:
                 origin(settings)
                 status = _start(root, options)

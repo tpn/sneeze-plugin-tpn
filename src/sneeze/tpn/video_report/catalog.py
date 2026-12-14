@@ -13,7 +13,9 @@ from uuid import uuid4
 from sneeze.config import SNEEZE_RUN_DIR
 
 SCHEMA = """
-CREATE TABLE report(id TEXT PRIMARY KEY, active INTEGER, pending INTEGER);
+CREATE TABLE report(
+    id TEXT PRIMARY KEY, active INTEGER, pending INTEGER, html_name TEXT
+);
 CREATE TABLE scans(
     generation INTEGER PRIMARY KEY, sources TEXT, header TEXT, digest TEXT,
     started TEXT, finished TEXT
@@ -88,7 +90,8 @@ def writer(output, create=False):
             with closing(sqlite3.connect(path)) as fresh:
                 fresh.executescript(SCHEMA)
                 fresh.execute(
-                    "INSERT INTO report VALUES (?,NULL,NULL)", (uuid4().hex,)
+                    "INSERT INTO report(id,html_name) VALUES (?,?)",
+                    (uuid4().hex, output.name),
                 )
                 fresh.commit()
         with closing(_connect(output)) as db:
@@ -99,9 +102,22 @@ class Catalog:
     def __init__(self, db, output):
         self.db = db
         self.output = output
-        self.id, self.active, self.pending = db.execute(
-            "SELECT id,active,pending FROM report"
-        ).fetchone()
+        record = db.execute("SELECT * FROM report").fetchone()
+        if record is None:
+            raise ValueError(
+                "Incomplete catalog. Report identity is missing."
+            )
+        report = dict(record)
+        self.id = report["id"]
+        self.active = report["active"]
+        self.pending = report["pending"]
+        # Both .html and .htm select the same SQLite path. Bind new
+        # catalogs to one filename, including before the first publication.
+        # Earlier v1 catalogs can still be identified by their registry.
+        self.html_name = report.get("html_name")
+        target = os.path.normcase(Path(output).name)
+        if self.html_name and os.path.normcase(self.html_name) != target:
+            raise ValueError("Catalog belongs to another HTML file")
 
     def header(self, generation=None):
         gen = self.active if generation is None else generation
@@ -110,14 +126,31 @@ class Catalog:
         ).fetchone()
         return json.loads(row[0]) if row and row[0] else {}
 
+    def digest(self):
+        return self.db.execute(
+            "SELECT digest FROM scans WHERE generation=?", (self.active,)
+        ).fetchone()[0]
+
+    def matches_publication(self, record):
+        """An unrelated registry may have updated the same catalog."""
+        if self.active is None:
+            return False
+        if record["digest"]:
+            return self.digest() == record["digest"]
+        # Older indexes have only the full UTC generation timestamp.
+        data = self.header()
+        return data.get("generated") == record["generated"] and bool(
+            data.get("serverUrl", True)
+        )
+
     def matches_snapshot(self):
         if not self.active or not self.output.is_file():
             return False
-        saved = self.db.execute(
-            "SELECT digest FROM scans WHERE generation=?", (self.active,)
-        ).fetchone()[0]
         with self.output.open("rb") as stream:
-            return saved == hashlib.file_digest(stream, "sha256").hexdigest()
+            return (
+                self.digest()
+                == hashlib.file_digest(stream, "sha256").hexdigest()
+            )
 
     def begin(self, sources, resume=False):
         if resume:
@@ -264,12 +297,22 @@ def allowed(rows):
     ]
 
 
-def published(output, report_id=None):
+def _active(db, output, report_id, publication):
+    # Pin the read transaction across both authorization and payload reads.
+    db.execute("BEGIN")
+    cat = Catalog(db, output)
+    if cat.active is None or report_id and cat.id != report_id:
+        return None
+    if publication and not cat.matches_publication(publication):
+        return None
+    return cat
+
+
+def published(output, report_id=None, publication=None):
     with closing(_connect(Path(output), readonly=True)) as db:
-        db.execute("BEGIN")
-        cat = Catalog(db, output)
-        if cat.active is None or report_id and cat.id != report_id:
-            raise ValueError("Published report unavailable")
+        cat = _active(db, output, report_id, publication)
+        if not cat:
+            return None
         data = cat.header()
         rows = list(cat.rows(cat.active))
     data["rows"] = allowed(rows)
@@ -277,13 +320,15 @@ def published(output, report_id=None):
     return data
 
 
-def lookup(output, entry_id, report_id=None):
+def lookup(output, entry_id, report_id=None, publication=None):
     with closing(_connect(Path(output), readonly=True)) as db:
+        cat = _active(db, output, report_id, publication)
+        if not cat:
+            return None
         item = db.execute(
-            "SELECT data FROM report JOIN entries ON generation=active "
-            "JOIN payloads USING(revision) WHERE entries.id=? "
-            "AND (? IS NULL OR report.id=?)",
-            (entry_id, report_id, report_id),
+            "SELECT data FROM entries JOIN payloads USING(revision) "
+            "WHERE entries.id=? AND generation=?",
+            (entry_id, cat.active),
         ).fetchone()
     if item:
         return next(iter(allowed([json.loads(item[0])])), None)

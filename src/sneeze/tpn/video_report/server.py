@@ -126,7 +126,7 @@ def _picker():
         label = "video" if item["count"] == 1 else "videos"
         entries.append(
             f'<a href="/reports/{item["id"]}/"><strong>{title}</strong>'
-            f'<span>{item["count"]:,} {label} · {date} UTC</span></a>'
+            f"<span>{item['count']:,} {label} · {date} UTC</span></a>"
         )
     body = "".join(entries) or "<p>No published reports.</p>"
     return """<!doctype html><html lang="en"><meta charset="utf-8">
@@ -209,6 +209,39 @@ def _probe(path, revision, identity, ffprobe):
     return suffix if suffix in formats else formats[0]
 
 
+def _entry_info(row):
+    """Check the recorded directory entry without reading movie content."""
+    if row["status"] == "online" and row.get("size") is None:
+        # A legacy .icloud stub describes a different file than the
+        # downloaded movie. A scan must establish its source identity.
+        raise _Problem(409, "Download and refresh this report first.")
+    path = Path(row["path"])
+    if (
+        not path.is_absolute()
+        or path.parent.resolve(strict=True) != path.parent
+    ):
+        raise _Problem(404, "Original unavailable")
+    info = path.lstat()
+    _check(row, info)
+    return path, info
+
+
+def _media_headers(row, version):
+    """HEAD must not open, probe, export or hydrate a video."""
+    if not row.get("photoId"):
+        _, info = _entry_info(row)
+        mime = None if row.get("stale") else _mime(row.get("format"), row)
+        return mime, info.st_size
+    if row.get("edited"):
+        if version == "current":
+            # The next PhotoKit export can differ from the last render.
+            return None, None
+        if not row.get("original"):
+            return None, row.get("originalSize")
+        row = row["original"]
+    return _mime(row.get("format"), row), row.get("size")
+
+
 @contextmanager
 def _media(row, version, ffprobe):
     if row.get("photoId"):
@@ -221,19 +254,10 @@ def _media(row, version, ffprobe):
 
     from . import cloud
 
-    if row["status"] == "online" and row.get("size") is None:
-        # A legacy .icloud stub describes a different file than the
-        # downloaded movie. A scan must establish its source identity.
-        raise _Problem(409, "Download and refresh this report first.")
-    path = Path(row["path"])
-    if not path.is_absolute() or path.resolve(strict=True) != path:
-        raise _Problem(404, "Original unavailable")
-    info = path.lstat()
-    _check(row, info)
+    path, info = _entry_info(row)
     if cloud.describe(path, info)[1] == "online":
         with _DOWNLOAD:
-            info = path.lstat()
-            _check(row, info)
+            path, info = _entry_info(row)
             if cloud.describe(path, info)[1] == "online":
                 cloud.hydrate(path)
                 if cloud.describe(path, path.lstat())[1] != "local":
@@ -282,7 +306,7 @@ class Viewer(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             f"default-src 'none'; script-src {scripts}; "
             "style-src 'unsafe-inline'; img-src data:; "
-            "media-src 'self'; frame-ancestors 'none'; "
+            "media-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'none'",
         )
         self._sent = True
@@ -332,33 +356,28 @@ class Viewer(BaseHTTPRequestHandler):
         report_match = _REPORT.fullmatch(self.path)
         media_match = _MEDIA.fullmatch(self.path)
         match = report_match or media_match
-        if not match or not (output := registry.locate(match[1])):
+        if not match or not (record := registry.publication(match[1])):
             raise _Problem(404, "Report unavailable")
         from . import catalog
 
+        output = Path(record["output"])
         if report_match:
             from . import report
 
             with _RENDER:
-                data = catalog.published(output, match[1])
+                data = catalog.published(output, match[1], record)
                 if not data or data.get("id") != match[1]:
                     raise _Problem(404, "Report unavailable")
                 data["serverUrl"] = self.server.origin
                 return self._html(report.parts(data, data["rows"]), True)
         _, entry, version, revision = match.groups()
-        row = catalog.lookup(output, entry, match[1])
+        row = catalog.lookup(output, entry, match[1], record)
         if not row or row.get("status") not in ("local", "online"):
             raise _Problem(404, "Movie unavailable")
         if row.get("revision") != revision:
             raise _Problem(409, "Stale link. Reopen the report.")
         if self.command == "HEAD":
-            # No hydration, render or original file open for a metadata probe.
-            edited = row.get("edited") and version == "current"
-            source = row.get("original") or row
-            mime = None if edited else _mime(source.get("format"), source)
-            return self._headers(
-                200, mime, None if edited else source.get("size")
-            )
+            return self._headers(200, *_media_headers(row, version))
         with _media(row, version, self.server.ffprobe) as (
             stream,
             size,

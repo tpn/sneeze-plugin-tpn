@@ -23,13 +23,25 @@ def _db():
             raise ValueError("Expected a regular registry file") from None
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
+        db.create_function("path_key", 1, os.path.normcase)
         db.execute("""
             CREATE TABLE IF NOT EXISTS reports (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL,
                 output TEXT UNIQUE NOT NULL, generated TEXT NOT NULL,
-                count INTEGER NOT NULL, published INTEGER NOT NULL
+                count INTEGER NOT NULL, published INTEGER NOT NULL,
+                digest TEXT
             )
         """)
+        # Upgrade indexes written before snapshot pinning. Recheck after
+        # taking the write lock in case another reader upgraded first.
+        has_digest = (
+            "SELECT 1 FROM pragma_table_info('reports') WHERE name='digest'"
+        )
+        if not db.execute(has_digest).fetchone():
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute(has_digest).fetchone():
+                db.execute("ALTER TABLE reports ADD COLUMN digest TEXT")
+            db.commit()
         yield db
 
 
@@ -37,30 +49,64 @@ def _record(row):
     return dict(row) | {"published": bool(row["published"])}
 
 
-def register(output: Path, meta: dict, publish: bool | None = None):
-    """Republishing an update must not undo an earlier unpublish."""
-    if not ID.fullmatch(meta["id"]):
+def _by_output(db, output):
+    return db.execute(
+        "SELECT * FROM reports WHERE path_key(output) = ?",
+        (os.path.normcase(os.path.abspath(output)),),
+    ).fetchone()
+
+
+def _by_id(db, output, report_id):
+    if not ID.fullmatch(report_id):
         raise ValueError("Invalid report identifier")
+    old = db.execute(
+        "SELECT * FROM reports WHERE id = ?", (report_id,)
+    ).fetchone()
+    if old and os.path.normcase(old["output"]) != os.path.normcase(output):
+        raise ValueError("This report ID belongs to another catalog")
+    return old
+
+
+def check(output: Path, report_id: str):
+    """Reject mismatched copies before changing an existing report."""
+    with _db() as db:
+        db.execute("BEGIN")
+        old = _by_id(db, os.path.abspath(output), report_id)
+        current = _by_output(db, output)
+        if current and current["id"] != report_id:
+            raise ValueError("This output belongs to another catalog")
+        return _record(old) if old else None
+
+
+def withdraw(output: Path):
+    """Block new requests even if the catalog is missing or busy."""
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = _by_output(db, output)
+        if not row:
+            raise ValueError("No registered report at this output path")
+        db.execute("UPDATE reports SET published=0 WHERE id=?", (row["id"],))
+        return dict(row, published=False)
+
+
+def register(
+    output: Path, meta: dict, publish: bool | None = None, *, digest=None
+):
+    """Republishing an update must not undo an earlier unpublish."""
     output = os.path.abspath(output)
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
-        old = db.execute(
-            "SELECT * FROM reports WHERE id = ?", (meta["id"],)
-        ).fetchone()
-        if old and os.path.normcase(old["output"]) != os.path.normcase(
-            output
-        ):
-            raise ValueError("This report ID belongs to another catalog")
+        old = _by_id(db, output, meta["id"])
         if publish is None:
             publish = old is None or bool(old["published"])
         # A new catalog reusing a removed report's filename gets a new ID.
         # Do not leave the old URL pointing at its replacement.
         db.execute(
-            "DELETE FROM reports WHERE output = ? OR id = ?",
-            (output, meta["id"]),
+            "DELETE FROM reports WHERE path_key(output) = ?",
+            (os.path.normcase(output),),
         )
         db.execute(
-            "INSERT INTO reports VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO reports VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 meta["id"],
                 meta["title"],
@@ -68,6 +114,7 @@ def register(output: Path, meta: dict, publish: bool | None = None):
                 meta["generated"],
                 meta["count"],
                 int(publish),
+                digest,
             ),
         )
         return dict(meta, output=output, published=publish)
@@ -83,11 +130,17 @@ def reports():
         ]
 
 
-def locate(report_id):
+def publication(report_id):
     """Check publication afresh, including on each new range request."""
     with _db() as db:
         row = db.execute(
-            "SELECT output FROM reports WHERE published AND id = ?",
+            "SELECT output,generated,digest FROM reports "
+            "WHERE published AND id = ?",
             (report_id,),
         ).fetchone()
-        return Path(row["output"]) if row else None
+        return dict(row) if row else None
+
+
+def locate(report_id):
+    row = publication(report_id)
+    return Path(row["output"]) if row else None

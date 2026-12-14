@@ -1,6 +1,7 @@
 """End-to-end CLI ownership, catalog recovery and cloud consent."""
 
 import io
+import shutil
 import sys
 
 import pytest
@@ -22,6 +23,7 @@ from sneeze.tpn.video_report import (
 def run(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SNEEZE_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(catalog, "SNEEZE_RUN_DIR", str(tmp_path / "locks"))
+    monkeypatch.setattr(config, "SNEEZE_RUN_DIR", catalog.SNEEZE_RUN_DIR)
     monkeypatch.setattr(settings, "SNEEZE_CONF_DIR", str(tmp_path / "conf"))
     monkeypatch.setattr(cloud, "describe", lambda *_: ("", "local"))
     monkeypatch.setattr(cloud, "protect", lambda: None)
@@ -229,6 +231,151 @@ def test_catalog_lock_and_independent_reports(run, tmp_path):
     run(a, output=None, reports_dir=str(tmp_path))
     run(a, output=None, reports_dir=str(tmp_path))
     assert len(registry.reports()) == 3
+
+
+def test_preflight_output_before_mutating_catalog(run, tmp_path, monkeypatch):
+    run(clip(tmp_path / "one"))
+    database = catalog.database(run.path)
+    before = database.read_bytes()
+    copy = tmp_path / "copy" / run.path.name
+    copy.parent.mkdir()
+    shutil.copyfile(database, catalog.database(copy))
+    copy.write_bytes(b"unrelated")
+    with pytest.raises(ValueError, match="another catalog"):
+        run(render=True, output=str(copy))
+    assert copy.read_bytes() == b"unrelated"
+    assert catalog.database(copy).read_bytes() == before
+
+    # The two HTML suffixes map to the same database. The name remains
+    # protected even if the host registry is unavailable or recreated.
+    monkeypatch.setattr(config, "SNEEZE_DATA_DIR", str(tmp_path / "fresh"))
+    other = run.path.with_suffix(".htm")
+    other.write_bytes(b"keep this document")
+    with pytest.raises(ValueError, match="another HTML"):
+        run(render=True, output=str(other))
+    assert other.read_bytes() == b"keep this document"
+    assert database.read_bytes() == before
+
+
+def test_empty_replacement_mount_is_unavailable(run, tmp_path, monkeypatch):
+    movie = clip(tmp_path / "drive")
+    run(movie.parent)
+    movie.parent.rename(tmp_path / "disconnected")
+    movie.parent.mkdir()
+    run(refresh=True)
+    assert run.read()["rows"][0]["status"] == "unavailable"
+    assert "No confirmed" in run(prune_missing=True)
+
+    movie.parent.rmdir()
+    (tmp_path / "disconnected").rename(movie.parent)
+    movie.unlink()
+    run(refresh=True)
+    assert run.read()["rows"][0]["status"] == "missing"
+
+    def change_volume(_):
+        original = scan.parent_identity
+        monkeypatch.setattr(
+            scan,
+            "parent_identity",
+            lambda path: ["another-volume", original(path)[1]],
+        )
+        return "yes"
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", change_volume)
+    run(prune_missing=True)
+    assert len(run.read()["rows"]) == 1
+
+
+def link_directory(link, target):
+    if sys.platform == "win32":
+        # A directory junction requires no elevated symlink privilege.
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_ancestor_links_and_photos_boundaries(run, tmp_path):
+    package = tmp_path / "Hidden.photoslibrary"
+    clip(package / "Originals")
+    link_directory(tmp_path / "alias", package)
+    with pytest.raises(ValueError, match="library internals"):
+        run(tmp_path / "alias" / "Originals")
+    assert not catalog.database(run.path).exists()
+
+    folder = tmp_path / "Real"
+    movie = clip(folder / "Originals")
+    link_directory(tmp_path / "ordinary", folder)
+    run(tmp_path / "ordinary" / "Originals")
+    assert run.read()["roots"] == [str(movie.parent)]
+    assert run.calls == [movie]
+    folder.rename(tmp_path / "Away")
+    link_directory(folder, package)
+    run(refresh=True)
+    assert run.calls == [movie]
+    assert run.read()["rows"][0]["status"] == "unavailable"
+
+
+def test_parent_component_is_stored_as_a_canonical_root(run, tmp_path):
+    movie = clip(tmp_path / "Movies")
+    subfolder = movie.parent / "More"
+    subfolder.mkdir()
+    run(subfolder / "..")
+    assert run.calls == [movie]
+    assert run.read()["roots"] == [str(movie.parent)]
+
+
+@pytest.mark.parametrize("online", [False, True])
+def test_failed_or_skipped_replacement_loses_md5(
+    run, tmp_path, monkeypatch, online
+):
+    movie = clip(tmp_path / "Movies")
+    run(movie)
+    assert run.read()["rows"][0]["md5"]
+    movie.write_bytes(b"broken")
+    if online:
+        monkeypatch.setattr(
+            cloud, "describe", lambda *_: ("Provider", "online")
+        )
+    run(refresh=True, cloud="skip")
+    row = run.read()["rows"][0]
+    assert row["status"] == ("online" if online else "error")
+    assert not row.get("md5")
+    assert row["stale"] and row["frames"]
+
+
+def test_probe_all_refresh_rechecks_indexed_suffixes_only(run, tmp_path):
+    movie = clip(tmp_path / "Movies", "movie.unusual")
+    run(movie.parent, probe_all=True)
+    clip(movie.parent, "other.unknown")
+    assert "1 reused" in run(refresh=True)
+    assert len(run.read()["rows"]) == 1
+    assert run.read()["rows"][0]["status"] == "local"
+    assert run.calls == [movie]
+
+
+def test_withdraw_during_refresh_and_when_offline(run, tmp_path, monkeypatch):
+    run(clip(tmp_path / "Movies"))
+    rid = run.read()["id"]
+    save = report.save_report
+
+    def withdraw(*args):
+        run(unpublish=True)
+        assert registry.locate(rid) is None
+        return save(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(report, "save_report", withdraw)
+        run(refresh=True)
+    assert registry.locate(rid) is None
+    run(publish=True)
+    assert registry.locate(rid) == run.path
+    catalog.database(run.path).rename(tmp_path / "offline.sqlite3")
+    monkeypatch.setenv("SNE_VIDEO_REPORT_CONFIG", str(tmp_path / "absent"))
+    run(unpublish=True)
+    assert registry.locate(rid) is None
 
 
 def test_options_and_settings(tmp_path, monkeypatch):

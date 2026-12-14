@@ -21,45 +21,73 @@ def identity(path):
     return os.path.normcase(str(path))
 
 
-def confirmed_missing(path):
-    """Require a complete, successful listing of the containing directory."""
+def inside_library(path):
+    return any(
+        p.suffix.lower() == ".photoslibrary" for p in (path, *path.parents)
+    )
+
+
+def parent_identity(folder):
+    """A readable empty mountpoint may not be the original directory."""
+    if folder.resolve(strict=True) != folder or inside_library(folder):
+        raise ValueError("Source directory changed or is inside Photos")
+    info = folder.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Expected a source directory")
+    if info.st_ino:
+        return [str(info.st_dev), str(info.st_ino)]
+    return None
+
+
+def confirmed_missing(row):
+    """Require a complete listing of the same parent on the same volume."""
+    expected = row.get("parentIdentity")
+    if not expected:
+        return False
+    path = Path(row["path"])
     try:
-        path.lstat()
-    except FileNotFoundError:
+        if parent_identity(path.parent) != expected:
+            return False
         try:
+            path.lstat()
+        except FileNotFoundError:
             with os.scandir(path.parent) as listing:
-                return all(
+                absent = all(
                     os.path.normcase(item.name) != os.path.normcase(path.name)
                     and cloud.logical_path(Path(item.path)) != path
                     for item in listing
                 )
-        except OSError:
-            return False
-    except OSError:
-        return False
+            return absent and parent_identity(path.parent) == expected
+    except _ERRORS:
+        pass
     return False
 
 
-def discover(roots, output, probe_all, issues):
+def discover(roots, output, probe_all, issues, known=()):
     found = {}
+    parents = {}
     excluded = {output, output.with_suffix(".sqlite3")}
 
     def add(path, root):
         logical = cloud.logical_path(path)
         explicit = str(path) == root
         ext = logical.suffix.lower()
+        key = identity(logical)
         if logical in excluded or (
             not explicit
             and not probe_all
+            and key not in known
             and ext
             and ext not in media.VIDEO_EXTENSIONS
         ):
             return
-        key = identity(logical)
         if key in found:
             found[key]["members"].add(root)
+            found[key]["explicit"] |= explicit
             return
         try:
+            if path.parent not in parents:
+                parents[path.parent] = parent_identity(path.parent)
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 return
@@ -72,6 +100,7 @@ def discover(roots, output, probe_all, issues):
                 mtimeNs=str(info.st_mtime_ns),
                 modified=media.timestamp(info.st_mtime),
                 signature=media.signature(info),
+                parentIdentity=parents[path.parent],
                 cloud=provider,
                 status=status,
                 filesystem=cloud.filesystem_metadata(path, info),
@@ -103,8 +132,10 @@ def discover(roots, output, probe_all, issues):
             continue
         path = Path(root)
         try:
-            if skip(path):
+            if skip(path) or inside_library(path):
                 raise ValueError("Skipped a link or Photos library package")
+            if path.parent.resolve(strict=True) != path.parent:
+                raise ValueError("Source ancestry changed since registration")
             mode = path.lstat().st_mode
             if stat.S_ISREG(mode):
                 add(path, root)
@@ -112,6 +143,12 @@ def discover(roots, output, probe_all, issues):
                 for folder, dirs, files in path.walk(
                     on_error=lambda e: issues.append(str(e))
                 ):
+                    try:
+                        parents[folder] = parent_identity(folder)
+                    except _ERRORS as exc:
+                        issues.append(f"{folder}: {exc}")
+                        dirs.clear()
+                        continue
                     dirs[:] = sorted(d for d in dirs if not skip(folder / d))
                     for name in sorted(files):
                         add(folder / name, root)
@@ -166,6 +203,8 @@ def inspect(row, tools, allowed, gate, previous=None):
                 return photos.inspect(row, tools, True, previous=previous)
         return photos.inspect(row, tools, False, previous=previous)
     path = Path(row["path"])
+    if parent_identity(path.parent) != row.get("parentIdentity"):
+        raise ValueError("Source directory changed during scan")
     if allowed:
         with gate:
             cloud.check_cancelled()
@@ -220,7 +259,7 @@ def scan(cat, roots, s, out, *, force=False):
         else {}
     )
     issues = []
-    found = discover(roots, cat.output, s.probe_all, issues)
+    found = discover(roots, cat.output, s.probe_all, issues, known=refs)
     covered = set(roots)
     counts = dict(processed=0, reused=0, skipped=0, missing=0, failed=0)
     print(f"Discovered {len(found)} candidate(s)", file=out, flush=True)
@@ -234,7 +273,7 @@ def scan(cat, roots, s, out, *, force=False):
             cat.remove(key)
             continue
         old = cat.load(ref)
-        missing = confirmed_missing(Path(old["path"]))
+        missing = confirmed_missing(old)
         state = "missing" if missing else "unavailable"
         counts["missing" if missing else "failed"] += 1
         if old["status"] != state:
@@ -250,6 +289,7 @@ def scan(cat, roots, s, out, *, force=False):
             if (not force or ref["revision"] != prior.get(key)) and (
                 old.get("recipe") == recipe
                 and old.get("signature") == row.get("signature")
+                and old.get("parentIdentity") == row.get("parentIdentity")
                 and old.get("md5")
                 and old.get("frames")
                 and not old.get("incomplete")
@@ -291,6 +331,9 @@ def scan(cat, roots, s, out, *, force=False):
                 # A changed edit may have removed a previously cached scene.
                 cached = {}
             result = cached | row
+            # Cached previews are helpful, but an old digest cannot attest
+            # to the bytes of a skipped or failed revision.
+            result.pop("md5", None)
             if cached:
                 result["stale"] = True
             result["incomplete"] = True
@@ -357,6 +400,10 @@ def scan(cat, roots, s, out, *, force=False):
                 previous = None
                 if key in refs and not force:
                     previous = cat.load(refs.get(key))
+                    if previous.get("parentIdentity") != row.get(
+                        "parentIdentity"
+                    ):
+                        previous = None
                 task = pool.submit(
                     inspect, row, tools, online and consent, gate, previous
                 )

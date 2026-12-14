@@ -4,15 +4,16 @@ import hashlib
 import os
 import sys
 import tempfile
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
 from uuid import uuid4
 
-from . import catalog, cloud, registry, server
+from . import catalog, cloud, daemon, registry, server
 from .catalog import encode
-from .scan import PHOTOS, confirmed_missing, scan
+from .scan import PHOTOS, confirmed_missing, inside_library, scan
 from .settings import settings
 
 ASSETS = Path(__file__).parent
@@ -102,15 +103,19 @@ def choose_action(options, inputs):
 def _roots(args, photos):
     roots = []
     for arg in args:
-        path = Path(os.path.abspath(Path(arg).expanduser()))
+        path = Path(arg).expanduser().absolute()
         if path.is_symlink() or path.is_junction():
             raise ValueError(f"Provide the actual source path: {path}")
-        if not (path.is_file() or path.is_dir()):
+        if inside_library(path):
+            raise ValueError("Use --photos instead of library internals")
+        if path.is_dir():
+            path = path.resolve(strict=True)
+        elif path.is_file():
+            # Resolve the ancestry without opening a cloud-only leaf.
+            path = path.parent.resolve(strict=True) / path.name
+        else:
             raise ValueError(f"Source is unavailable: {path}")
-        if any(
-            p.suffix.lower() == ".photoslibrary"
-            for p in (path, *path.parents)
-        ):
+        if inside_library(path):
             raise ValueError("Use --photos instead of library internals")
         roots.append(str(path))
     if photos:
@@ -126,7 +131,7 @@ def _prune(cat, out):
         for row in cat.rows(cat.active)
         if row["status"] == "missing"
         and row.get("path")
-        and confirmed_missing(Path(row["path"]))
+        and confirmed_missing(row)
     ]
     if not missing:
         print("No confirmed missing files.", file=out)
@@ -140,7 +145,7 @@ def _prune(cat, out):
         return False
     cat.begin([])
     for row in missing:
-        if confirmed_missing(Path(row["path"])):
+        if confirmed_missing(row):
             cat.remove(os.path.normcase(row["path"]))
     cat.annotate()
     return True
@@ -197,25 +202,52 @@ def _generate(cat, action, roots, s, options, out, err, shared):
         issues=issues,
         serverUrl=server.origin(s) if shared else None,
     )
-    digest = save_report(cat.output, header, rows)
-    cat.publish(header, digest)
+    # A running viewer can serve a new catalog immediately. Check its
+    # settings before replacing either snapshot, even with --no-serve on
+    # an already shared report. Do not hold the lock during a scan.
+    with daemon.publication(s) if shared else nullcontext():
+        digest = save_report(cat.output, header, rows)
+        cat.publish(header, digest)
+        # A withdrawal during the scan wins unless explicitly publishing.
+        publish = None if shared and action != "publish" else shared
+        item = registry.register(
+            cat.output, header, publish=publish, digest=digest
+        )
     for warning in issues:
         print(f"Warning: {warning}", file=err)
     print(f"{count} video(s). Wrote {cat.output}", file=out, flush=True)
-    return header, shared
+    return item
 
 
 def execute(args, options, out, err):
-    s = settings(options)
     action = choose_action(options, bool(args or options.get("photos")))
-    if action in CONTROLS:
-        server.control(action, s, out)
+    if action == "unpublish":
+        # Revocation must work during a long scan, after a drive goes
+        # offline and even if the viewer's TLS configuration is broken.
+        path = Path(options["output"]).expanduser().absolute()
+        try:
+            registry.withdraw(path)
+        except ValueError:
+            canonical = path.parent.resolve() / path.name
+            if canonical == path:
+                raise
+            registry.withdraw(canonical)
+        print("Local only. Report is unpublished.", file=out)
+        return
+    if action in ("status", "stop"):
+        # Stopping an existing listener must survive a broken config.
+        server.control(action, None, out)
         return
     if action == "list":
         for item in registry.reports():
             state = "shared" if item["published"] else "private"
             print(f"{item['title']} ({state}) {item['output']}", file=out)
-        server.control("status", s, out)
+        server.control("status", None, out)
+        return
+
+    s = settings(options)
+    if action in ("serve", "restart"):
+        server.control(action, s, out)
         return
 
     cloud.protect()
@@ -228,42 +260,39 @@ def execute(args, options, out, err):
             Path(s.reports_dir) / f"{prefix}-{stamp}-{uuid4().hex[:8]}.html"
         )
     output = Path(name).expanduser().absolute()
-    if output.suffix.lower() not in (".html", ".htm") or output.is_symlink():
+    if (
+        output.suffix.lower() not in (".html", ".htm")
+        or output.is_symlink()
+        or output.is_junction()
+    ):
         raise ValueError("Use a regular .html or .htm output path")
+    output = output.parent.resolve() / output.name
+    if inside_library(output):
+        raise ValueError("Choose an output outside the Photos library")
     if str(output) in roots:
         raise ValueError("Input and output must differ")
     with catalog.writer(output, create=action == "create") as cat:
-        if action == "unpublish":
-            header = cat.header()
-            if not header:
-                raise ValueError("No completed report")
-            shared = False
-        else:
-            shared = action == "publish" or (
-                registry.locate(cat.id) is not None
-                if cat.active
-                else not options.get("no_serve")
-            )
-            if cat.active and not cat.matches_snapshot():
-                print(
-                    "Rebuilding missing or changed HTML from SQLite.",
-                    file=err,
-                )
-            print(
-                f"Catalog: {catalog.database(output)}", file=out, flush=True
-            )
-            print(
-                f'If interrupted: sne video-report --resume -o "{output}"',
-                file=out,
-                flush=True,
-            )
-            generated = _generate(
-                cat, action, roots, s, options, out, err, shared
-            )
-            if generated is None:
-                return
-            header, shared = generated
-        item = registry.register(output, header, publish=shared)
+        registered = (
+            registry.check(output, cat.id) if action != "create" else None
+        )
+        shared = action == "publish" or (
+            registered["published"] and cat.matches_publication(registered)
+            if registered
+            else cat.active is None and not options.get("no_serve")
+        )
+        if cat.active and not cat.matches_snapshot():
+            if not (registered or cat.html_name) and output.exists():
+                raise ValueError("Cannot verify the catalog's HTML filename")
+            print("Rebuilding missing or changed HTML from SQLite.", file=err)
+        print(f"Catalog: {catalog.database(output)}", file=out, flush=True)
+        print(
+            f'If interrupted: sne video-report --resume -o "{output}"',
+            file=out,
+            flush=True,
+        )
+        item = _generate(cat, action, roots, s, options, out, err, shared)
+        if item is None:
+            return
     if not item["published"]:
         print("Local only. Report is unpublished.", file=out)
     elif not options.get("no_serve"):
@@ -274,4 +303,4 @@ def execute(args, options, out, err):
                 f"Report saved. Server failed: {exc}. "
                 "Retry with sne video-report --serve."
             ) from exc
-        print(f"Report: {url}/reports/{header['id']}/", file=out)
+        print(f"Report: {url}/reports/{item['id']}/", file=out)
