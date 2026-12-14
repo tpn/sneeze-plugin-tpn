@@ -30,6 +30,21 @@
   const report = read($('video-report'));
   const rows = report.rows;
   document.querySelectorAll('script.video-rows').forEach(el => rows.push(...read(el)));
+  // Existing catalogs may store a string rotation tag and unswapped dimensions.
+  function normalizeRotation(row) {
+    if (typeof row?.rotation !== 'string') return;
+    const degrees = Number(row.rotation);
+    if (!Number.isFinite(degrees)) return;
+    row.rotation = degrees;
+    if (Math.abs(degrees) % 180 === 90 && row.width && row.height) {
+      row.displayWidth = row.height;
+      row.displayHeight = row.width;
+    }
+  }
+  for (const row of rows) {
+    normalizeRotation(row);
+    normalizeRotation(row.original);
+  }
   const hosted = ['https:', 'http:'].includes(location.protocol);
   function serverOrigin() {
     if (hosted) return location.origin;
@@ -178,14 +193,204 @@
     return value;
   }
 
-  const filters = ['source', 'status', 'format', 'codec'];
-  for (const field of filters) {
-    const values = [...new Set(rows.map(columns.get(field).get).filter(Boolean))];
-    for (const value of values.sort(compare)) $(field).add(new Option(value, value));
-    $(field).onchange = filter;
+  function createFolderFilter(rows, onChange) {
+    const browser = $('folderBrowser');
+    const make = (name, path = name) => ({ name, path, children: new Map(), count: 0, direct: 0 });
+    const all = make('All folders'), locations = new WeakMap();
+    const windows = path => /^(?:[a-z]:|\/\/)/i.test(path);
+    const key = path => windows(path) ? path.toLowerCase() : path;
+    function normalize(path) {
+      if (!path || typeof path !== 'string') return '';
+      if (/^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(path)) {
+        path = path.replaceAll('\\', '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '');
+      }
+      return path.replace(/\/+$/, '') || '/';
+    }
+    const roots = new Set((report.roots || []).map(path => key(normalize(path))));
+    for (const row of rows) {
+      if (!row.photoId) roots.add(key(normalize(source(row))));
+    }
+
+    function locate(row) {
+      // Never derive a path or display name from a Photos library asset.
+      const photos = row.photoId || source(row) === 'Apple Photos' || source(row) === 'photos://system';
+      const file = photos ? '' : normalize(row.path);
+      const base = file.match(/^(?:\/\/[^/]+\/[^/]+|[a-z]:|\/)/i)?.[0];
+      if (!base) {
+        const name = photos ? 'Apple Photos' : 'Other files';
+        if (!all.children.has(name)) all.children.set(name, make(name));
+        return all.children.get(name);
+      }
+      const parts = file.slice(base.length).split('/').filter(Boolean);
+      parts.pop();
+      let node = all, path = '';
+      for (const part of [base, ...parts]) {
+        path = (path && path !== '/' ? path + '/' : path) + part;
+        const id = key(path);
+        if (!node.children.has(id)) {
+          const display = windows(path) ? path.replaceAll('/', '\\') + (path.endsWith(':') ? '\\' : '') : path;
+          const child = make(part, display);
+          child.root = roots.has(id);
+          child.parent = node;
+          node.children.set(id, child);
+        }
+        node = node.children.get(id);
+      }
+      if (roots.has(key(file))) node.root = true; // A single-file source starts at its parent.
+      return node;
+    }
+    for (const row of rows) {
+      const node = locate(row);
+      locations.set(row, node);
+      node.direct++;
+      for (let p = node; p && p !== all; p = p.parent) p.count++;
+    }
+    // Skip ancestors outside the catalog. Overlapping roots share one subtree.
+    const pending = [...all.children.values()];
+    all.children.clear();
+    for (const node of pending) {
+      if (node.root || node.direct) {
+        node.parent = all;
+        node.name = node.path;
+        all.children.set(node.path, node);
+      } else {
+        for (const child of node.children.values()) pending.push(child);
+      }
+    }
+
+    let current = all, only = false;
+    function select(node) {
+      return event => {
+        event.stopPropagation(); // Replacing the target would look like an outside click.
+        current = node;
+        only = false;
+        draw().focus({ preventScroll: true });
+        onChange();
+      };
+    }
+    function draw() {
+      const trail = html('nav', null, 'folder-trail');
+      trail.setAttribute('aria-label', 'Folder path');
+      const ancestors = [];
+      for (let p = current.parent; p; p = p.parent) ancestors.push(p);
+      for (const node of ancestors.reverse()) {
+        const link = button(html('bdi', node.name), 'folder-ancestor', select(node));
+        link.title = node.path;
+        trail.append(link, icon('next'));
+      }
+      const here = html('bdi', current.name, 'folder-current');
+      here.title = current.path;
+      here.tabIndex = -1;
+      here.setAttribute('aria-current', 'location');
+      trail.append(here);
+      browser.replaceChildren(trail);
+      if (current.direct && current.children.size) {
+        const check = html('input');
+        check.type = 'checkbox';
+        check.onchange = () => { only = check.checked; onChange(); };
+        const label = html('label', check, 'tick folder-only');
+        label.append('This folder only');
+        browser.append(label);
+      }
+      const list = html('div', null, 'folder-list');
+      const children = [...current.children.values()].sort((a, b) => compare(a.name, b.name));
+      for (const node of children) {
+        const child = button(null, 'folder-child', select(node));
+        child.title = node.path;
+        const count = number.format(node.count);
+        child.setAttribute('aria-label', node.name + ', ' + count + (node.count === 1 ? ' video' : ' videos'));
+        child.append(icon('folder'), html('bdi', node.name, 'folder-name'), html('span', count, 'folder-count'));
+        if (node.children.size) child.append(icon('next'));
+        list.append(child);
+      }
+      if (children.length > 10) {
+        const find = html('input', null, 'folder-search');
+        find.type = 'search';
+        find.placeholder = 'Find a folder at this level';
+        find.setAttribute('aria-label', find.placeholder);
+        const empty = html('p', 'No matching folders', 'folder-empty');
+        empty.hidden = true;
+        find.oninput = () => {
+          const query = find.value.trim().toLowerCase();
+          let found = 0;
+          children.forEach((node, i) => {
+            const show = node.name.toLowerCase().includes(query);
+            list.children[i].hidden = !show;
+            if (show) found++;
+          });
+          list.hidden = !found;
+          empty.hidden = !!found;
+          list.scrollTop = 0;
+        };
+        browser.append(find, empty);
+      }
+      if (children.length) browser.append(list);
+      else browser.append(html('p', current === all ? 'No folders in this report' :
+        'No subfolders in this report', 'folder-empty'));
+      return here;
+    }
+    draw();
+    return {
+      matches(row) {
+        if (current === all) return true;
+        let node = locations.get(row);
+        if (!only) while (node && node !== current) node = node.parent;
+        return node === current;
+      },
+      clear() { current = all; only = false; draw(); },
+      get active() { return current !== all; },
+      get label() { return current.path + (only ? ' (this folder only)' : ''); }
+    };
   }
+
+  const folders = createFolderFilter(rows, filter);
+
+  // Compare the shorter edge, independent of rotation. Keep widescreen crops
+  // such as 1920 × 800 in the corresponding standard video family.
+  const widescreen = new Map([[1280, 720], [1920, 1080], [2048, 1080],
+    [2560, 1440], [3840, 2160], [4096, 2160], [7680, 4320], [8192, 4320]]);
+  const standardLines = new Set([480, 576, ...widescreen.values()]);
+  function dimensions(row) {
+    let { displayWidth: w, displayHeight: h } = row;
+    if (!(w > 0 && h > 0)) {
+      w = row.width;
+      h = row.height;
+      if (Math.abs(row.rotation) % 180 === 90) [w, h] = [h, w];
+    }
+    if (!(w > 0 && h > 0)) return { lines: null, shape: null };
+    const long = Math.max(w, h), short = Math.min(w, h);
+    const standard = widescreen.get(long);
+    // An actual standard height wins, e.g. 2560 × 1080 is ultrawide 1080p.
+    const crop = standard && short < standard && !standardLines.has(short) && long / short <= 2.6;
+    const lines = crop ? standard : short;
+    return { lines, shape: w === h ? 'Square' : w > h ? 'Landscape' : 'Portrait' };
+  }
+  const sizes = new Map(rows.map(row => [row, dimensions(row)]));
+  const levels = new Set([480, 720, 1080, 2160]);
+  for (const { lines } of sizes.values()) levels.add(lines);
+  const resolutions = new Map();
+  for (const lines of [...levels].filter(Boolean).sort((a, b) => a - b)) {
+    const value = lines === 2160 ? '4K' : lines === 4320 ? '8K' : lines + 'p';
+    const label = value.endsWith('K') ? value + ' (' + lines + 'p)' : value;
+    resolutions.set(value, lines);
+    $('resolution').add(new Option(label, value));
+  }
+  if (levels.has(null)) $('resolution').add(new Option('Unknown', 'unknown'));
+  const fields = new Map(['source', 'status', 'format', 'codec'].map(id => [id, columns.get(id).get]));
+  fields.set('orientation', row => sizes.get(row).shape);
+  for (const [id, get] of fields) {
+    const values = [...new Set(rows.map(get).filter(Boolean))];
+    for (const value of values.sort(compare)) $(id).add(new Option(value, value));
+    $(id).onchange = filter;
+  }
+  $('resolutionMatch').onchange = $('resolution').onchange = filter;
   $('duplicate').onchange = $('errors').onchange = filter;
-  $('search').oninput = filter;
+  let searchTimer;
+  $('search').oninput = () => {
+    clearTimeout(searchTimer);
+    if (limit() >= 200) searchTimer = setTimeout(filter, 120);
+    else filter();
+  };
   const searchIndex = new WeakMap();
   function searchText(row) {
     if (!searchIndex.has(row)) {
@@ -197,25 +402,72 @@
     return searchIndex.get(row);
   }
   function filter() {
+    clearTimeout(searchTimer);
+    searchTimer = undefined;
     const query = $('search').value.trim().toLowerCase();
-    const fields = filters.filter(id => $(id).value);
-    const duplicate = $('duplicate').checked;
-    const errors = $('errors').checked;
-    const n = fields.length + Number(duplicate) + Number(errors);
-    $('active').hidden = !n;
-    $('active').textContent = n;
-    results = rows.filter(row =>
-      (!duplicate || row.duplicate) && (!errors || issues(row)) &&
-      fields.every(id => columns.get(id).get(row) === $(id).value) &&
+    const tests = [], chips = [];
+    function add(label, test, clear) {
+      tests.push(test);
+      const chip = button(html('bdi', label), 'chip', () => {
+        clear();
+        filter();
+        $('filters').querySelector('summary').focus();
+      });
+      chip.title = 'Remove ' + label;
+      chip.setAttribute('aria-label', chip.title);
+      chip.append(icon('x'));
+      chips.push(chip);
+    }
+    if (folders.active) add(folders.label, folders.matches, folders.clear);
+    const resolution = $('resolution').value;
+    const match = $('resolutionMatch');
+    match.disabled = resolution === 'unknown';
+    if (match.disabled) match.value = 'is';
+    if (resolution) {
+      const mode = match.value, target = resolutions.get(resolution);
+      const label = mode === 'is' ? '' : match.selectedOptions[0].text + ' ';
+      add(resolution === 'unknown' ? 'Unknown resolution' : label + resolution, row => {
+        const { lines } = sizes.get(row);
+        if (resolution === 'unknown') return lines === null;
+        if (lines === null) return false;
+        return mode === 'max' ? lines <= target : mode === 'min' ? lines >= target : lines === target;
+      }, clearResolution);
+    }
+    for (const [id, get] of fields) {
+      const value = $(id).value;
+      if (value) add(value, row => get(row) === value, () => { $(id).value = ''; });
+    }
+    if ($('duplicate').checked) {
+      add('Possible duplicates', row => row.duplicate, () => { $('duplicate').checked = false; });
+    }
+    if ($('errors').checked) {
+      add('Errors and warnings', issues, () => { $('errors').checked = false; });
+    }
+    $('active').hidden = $('applied').hidden = !chips.length;
+    $('active').textContent = chips.length;
+    $('applied').replaceChildren(...chips);
+    results = rows.filter(row => tests.every(test => test(row)) &&
       (!query || searchText(row).includes(query)));
+    $('matches').textContent = number.format(results.length) + (results.length === 1 ? ' video' : ' videos');
     orderBy();
   }
-  function clearFilters() {
-    for (const field of filters) $(field).value = '';
-    $('duplicate').checked = $('errors').checked = false;
+  function clearResolution() {
+    $('resolution').value = '';
+    $('resolutionMatch').value = 'is';
+  }
+  function closeFilters() {
     $('filters').open = false;
+    $('filters').querySelector('summary').focus();
+  }
+  function clearFilters() {
+    for (const id of fields.keys()) $(id).value = '';
+    folders.clear();
+    clearResolution();
+    $('duplicate').checked = $('errors').checked = false;
+    closeFilters();
     filter();
   }
+  $('filterDone').onclick = closeFilters;
   $('clear').onclick = clearFilters;
   $('reset').onclick = () => { $('search').value = ''; clearFilters(); };
   function orderBy(id = sort, reverse = descending) {
@@ -653,6 +905,11 @@
     return null;
   }
   function show(i, selected = null, choice = 'current') {
+    if (searchTimer !== undefined) {
+      const selectedRow = results[i];
+      filter();
+      i = results.indexOf(selectedRow);
+    }
     if (i < 0 || i >= results.length) return;
     stop();
     hidePeek();
@@ -789,8 +1046,12 @@
   };
   details.onclose = () => {
     stop();
-    page = Math.floor(index / limit());
-    draw();
+    hidePeek();
+    const targetPage = Math.floor(index / limit());
+    if (page !== targetPage) {
+      page = targetPage;
+      draw();
+    }
     const target = $('rows').children[index % limit()]?.querySelector('.open');
     target?.focus();
   };
