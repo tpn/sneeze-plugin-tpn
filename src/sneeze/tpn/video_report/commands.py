@@ -12,6 +12,7 @@ class VideoReport(InvariantAwareCommand):
 
     _usage_ = "%prog [options] [FILE_OR_DIRECTORY ...]"
     _description_ = (
+        'Start a new scan with sne video-report "PATH". '
         "Each scan creates a standalone report and SQLite catalog. "
         "A shared HTTPS picker starts after publication unless --no-serve "
         "is set. With no inputs, list registered reports and server status."

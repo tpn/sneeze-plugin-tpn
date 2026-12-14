@@ -167,6 +167,60 @@ def test_first_resume_checks_existing_html(
     assert len(run.calls) == 1
 
 
+@pytest.mark.parametrize(
+    "stage,withdraw_old,private",
+    [
+        ("save_report", False, True),
+        ("publish", True, False),
+        ("register", False, False),
+        ("register", True, True),
+    ],
+)
+def test_resume_replacement_with_stale_registration(
+    run, tmp_path, monkeypatch, stage, withdraw_old, private
+):
+    run(clip(tmp_path / "original"))
+    old = run.read()["id"]
+    if withdraw_old:
+        run(unpublish=True)
+    run.path.unlink()
+    catalog.database(run.path).unlink()
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    owner = {
+        "save_report": report,
+        "publish": catalog.Catalog,
+        "register": registry,
+    }[stage]
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, stage, interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            run(clip(tmp_path / "replacement"), no_serve=private)
+    assert registry.reports()[0]["id"] == old
+    if stage == "register":
+        # A committed replacement must still prove ownership of the HTML.
+        saved = run.path.read_bytes()
+        run.path.write_bytes(b"unrelated")
+        with pytest.raises(ValueError, match="verify replacement"):
+            run(resume=True)
+        assert run.path.read_bytes() == b"unrelated"
+        run.path.write_bytes(saved)
+
+    run(resume=True)
+    new = run.read()
+    assert new["id"] != old
+    assert registry.locate(old) is None
+    assert new["roots"] == [str(tmp_path / "replacement" / "movie.mp4")]
+    assert len(run.calls) == 2
+    if private or stage == "register":
+        assert new["serverUrl"] is None
+        assert registry.locate(new["id"]) is None
+        run(publish=True)
+    assert registry.locate(new["id"]) == run.path
+
+
 def test_no_serve_survives_interruption_and_unpublish(
     run, tmp_path, monkeypatch
 ):
@@ -277,6 +331,8 @@ def test_preflight_output_before_mutating_catalog(run, tmp_path, monkeypatch):
     copy.write_bytes(b"unrelated")
     with pytest.raises(ValueError, match="another catalog"):
         run(render=True, output=str(copy))
+    with pytest.raises(ValueError, match="another catalog"):
+        run(resume=True, output=str(copy))
     assert copy.read_bytes() == b"unrelated"
     assert catalog.database(copy).read_bytes() == before
 
@@ -329,6 +385,58 @@ def link_directory(link, target):
         _winapi.CreateJunction(str(target), str(link))
     else:
         link.symlink_to(target, target_is_directory=True)
+
+
+def test_withdraw_resolves_link_before_parent(run, tmp_path, monkeypatch):
+    movie = clip(tmp_path / "Movies")
+    run(movie)
+    neighbor = run.read()["id"]
+    actual = tmp_path / "actual"
+    child = actual / "child"
+    child.mkdir(parents=True)
+    link = tmp_path / "link"
+    link_directory(link, child)
+    output = link / ".." / run.path.name
+    if sys.platform == "win32":
+        # Win32 collapses '..' ahead of junctions. Simulate the POSIX
+        # resolver's physical result for this one parent on Windows.
+        resolve = type(output).resolve
+
+        def posix_parent(path, strict=False):
+            if path == output.parent:
+                return actual
+            return resolve(path, strict=strict)
+
+        monkeypatch.setattr(type(output), "resolve", posix_parent)
+    with pytest.raises(ValueError, match="No registered report"):
+        run(unpublish=True, output=str(output))
+    run(movie, output=str(output))
+    target = catalog.published(actual / output.name)["id"]
+    assert registry.locate(target) == actual / output.name
+    run(unpublish=True, output=str(output))
+    assert registry.locate(target) is None
+    assert registry.locate(neighbor) == run.path
+
+
+def test_withdraw_offline_requires_unambiguous_path(
+    run, tmp_path, monkeypatch
+):
+    run(clip(tmp_path / "Movies"))
+    rid = run.read()["id"]
+    ambiguous = tmp_path / "offline" / ".." / run.path.name
+    resolve = type(run.path).resolve
+
+    def offline(path, strict=False):
+        if path in (ambiguous.parent, run.path.parent):
+            raise OSError("Drive offline")
+        return resolve(path, strict=strict)
+
+    monkeypatch.setattr(type(run.path), "resolve", offline)
+    with pytest.raises(ValueError, match="registered output path"):
+        run(unpublish=True, output=str(ambiguous))
+    assert registry.locate(rid) == run.path
+    run(unpublish=True)
+    assert registry.locate(rid) is None
 
 
 def test_ancestor_links_and_photos_boundaries(run, tmp_path):

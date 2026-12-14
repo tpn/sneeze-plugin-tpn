@@ -356,7 +356,8 @@ class Viewer(BaseHTTPRequestHandler):
         report_match = _REPORT.fullmatch(self.path)
         media_match = _MEDIA.fullmatch(self.path)
         match = report_match or media_match
-        if not match or not (record := registry.publication(match[1])):
+        entry = media_match[2] if media_match else None
+        if not match or not (record := registry.publication(match[1], entry)):
             raise _Problem(404, "Report unavailable")
         from . import catalog
 

@@ -41,6 +41,17 @@ def encode(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False)
 
 
+def fingerprint(value):
+    return hashlib.sha256(encode(value).encode("utf-8")).digest()
+
+
+def record_hashes(rows, hashes):
+    """Bind the private server index to the actual rows rendered."""
+    for row in rows:
+        hashes[row["id"]] = fingerprint(row)
+        yield row
+
+
 def database(output):
     return output.with_suffix(".sqlite3")
 
@@ -327,8 +338,11 @@ def _active(db, output, report_id, publication):
     cat = Catalog(db, output)
     if cat.active is None or report_id and cat.id != report_id:
         return None
-    if publication and not cat.matches_publication(publication):
-        return None
+    if publication is not None:
+        if not cat.matches_publication(publication):
+            return None
+        if publication["hashes"].get("") != fingerprint(cat.header()):
+            return None
     return cat
 
 
@@ -339,6 +353,14 @@ def published(output, report_id=None, publication=None):
             return None
         data = cat.header()
         rows = list(cat.rows(cat.active))
+        if publication is not None:
+            hashes = publication["hashes"]
+            if len(rows) != len(hashes) - 1 or len(
+                {r["id"] for r in rows}
+            ) != len(rows):
+                return None
+            if any(hashes.get(r["id"]) != fingerprint(r) for r in rows):
+                return None
     data["rows"] = allowed(rows)
     data["count"] = len(data["rows"])
     return data
@@ -355,5 +377,11 @@ def lookup(output, entry_id, report_id=None, publication=None):
             (entry_id, cat.active),
         ).fetchone()
     if item:
-        return next(iter(allowed([json.loads(item[0])])), None)
+        row = json.loads(item[0])
+        if publication is not None and (
+            row["id"] != entry_id
+            or publication["hashes"].get(entry_id) != fingerprint(row)
+        ):
+            return None
+        return next(iter(allowed([row])), None)
     return None

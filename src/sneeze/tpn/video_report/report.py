@@ -224,12 +224,15 @@ def _generate(cat, action, inputs, s, options, out, err, shared):
     # settings before replacing either snapshot, even with --no-serve on
     # an already shared report. Do not hold the lock during a scan.
     with daemon.publication(s) if shared else nullcontext():
+        hashes = {"": catalog.fingerprint(header)} if shared else None
+        if shared:
+            rows = catalog.record_hashes(rows, hashes)
         digest = save_report(cat, header, rows)
         cat.publish(header, digest)
         # A withdrawal during the scan wins unless explicitly publishing.
         publish = None if shared and action != "publish" else shared
         item = registry.register(
-            cat.output, header, publish=publish, digest=digest
+            cat.output, header, publish=publish, digest=digest, hashes=hashes
         )
     for warning in issues:
         print(f"Warning: {warning}", file=err)
@@ -242,14 +245,7 @@ def execute(args, options, out, err):
     if action == "unpublish":
         # Revocation must work during a long scan, after a drive goes
         # offline and even if the viewer's TLS configuration is broken.
-        path = Path(options["output"]).expanduser().absolute()
-        try:
-            registry.withdraw(path)
-        except ValueError:
-            canonical = path.parent.resolve() / path.name
-            if canonical == path:
-                raise
-            registry.withdraw(canonical)
+        registry.withdraw(Path(options["output"]).expanduser())
         print("Local only. Report is unpublished.", file=out)
         return
     if action in ("status", "stop"):
@@ -292,9 +288,33 @@ def execute(args, options, out, err):
     with catalog.writer(output, create=action == "create") as cat:
         if action == "resume" and cat.active is None:
             cat.check_first_output()
-        registered = (
-            registry.check(output, cat.id) if action != "create" else None
-        )
+        registered = None
+        if action != "create":
+            # A newly created catalog can replace a deleted pair whose
+            # registration still owns the filename. Only its first scan
+            # may resume across this mismatch, never a copied registered ID.
+            first = (
+                action == "resume"
+                and cat.html_name is not None
+                and (cat.active, cat.pending) in ((None, 1), (1, None))
+            )
+            registered = registry.check(
+                output, cat.id, allow_replacement=first
+            )
+            if registered and registered["id"] != cat.id:
+                registered = None
+                if cat.active is not None:
+                    # SQLite committed before registration. Recover the
+                    # verified snapshot privately, without inheriting the
+                    # previous catalog's sharing decision.
+                    if not cat.matches_snapshot():
+                        raise ValueError("Cannot verify replacement HTML")
+                    action = "render"
+                    print(
+                        "Recovering saved report privately. "
+                        "Use --publish to share it.",
+                        file=err,
+                    )
         shared = action == "publish" or (
             registered["published"] and cat.matches_publication(registered)
             if registered

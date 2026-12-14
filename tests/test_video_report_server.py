@@ -251,7 +251,11 @@ def movie(viewer, tmp_path):
             generated="2026-01-03T14:00:00+00:00",
         )
         cat.publish(meta, "digest")
-    registry.register(output, meta)
+    hashes = {
+        "": catalog.fingerprint(meta),
+        row["id"]: catalog.fingerprint(row),
+    }
+    registry.register(output, meta, hashes=hashes)
     with server.ViewerServer(viewer, None) as listener:
         thread = threading.Thread(target=listener.serve_forever, args=(0.05,))
         thread.start()
@@ -263,6 +267,7 @@ def movie(viewer, tmp_path):
                 path=path,
                 output=output,
                 meta=meta,
+                hashes=hashes,
                 report=f"/reports/{cat.id}/",
             )
         finally:
@@ -287,7 +292,7 @@ def test_registry_updates(viewer, movie):
     assert b"Sunday" not in request(viewer)[2]
     assert request(viewer, movie.url)[0] == 404
     assert request(viewer, movie.report)[0] == 404
-    registry.register(movie.output, movie.meta, True)
+    registry.register(movie.output, movie.meta, True, hashes=movie.hashes)
     assert request(viewer, movie.url)[0] == 200
     with pytest.raises(ValueError, match="another catalog"):
         registry.register(movie.output.with_name("Copy.html"), movie.meta)
@@ -319,8 +324,36 @@ def test_withdraw_while_catalog_is_offline(viewer, movie):
     registry.register(movie.output, movie.meta)
     assert request(viewer, movie.url, "HEAD")[0] == 404
     assert request(viewer, movie.report)[0] == 404
-    registry.register(movie.output, movie.meta, True)
+    registry.register(movie.output, movie.meta, True, hashes=movie.hashes)
     assert request(viewer, movie.url)[0] == 200
+
+
+@pytest.mark.parametrize("target", ["header", "payload", "missing_hashes"])
+def test_modified_catalog_cannot_expose_media(viewer, movie, target):
+    # Keep the report ID, generation, revision and stored digest unchanged.
+    assert request(viewer, movie.url, "HEAD")[0] == 200
+    if target == "missing_hashes":
+        registry.register(movie.output, movie.meta)
+    else:
+        db = sqlite3.connect(catalog.database(movie.output))
+        try:
+            with db:
+                if target == "header":
+                    db.execute(
+                        "UPDATE scans SET header=?",
+                        (catalog.encode(movie.meta | {"title": "changed"}),),
+                    )
+                else:
+                    new_row = movie.row | {"name": "changed.mp4"}
+                    db.execute(
+                        "UPDATE payloads SET data=?",
+                        (catalog.encode(new_row),),
+                    )
+        finally:
+            db.close()
+    assert request(viewer, movie.url, "HEAD")[0] == 404
+    assert request(viewer, movie.url)[0] == 404
+    assert request(viewer, movie.report)[0] == 404
 
 
 def test_routes_and_revisions(viewer, movie):

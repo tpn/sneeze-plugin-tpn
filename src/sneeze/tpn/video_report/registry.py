@@ -23,6 +23,7 @@ def _db():
             raise ValueError("Expected a regular registry file") from None
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
         db.create_function("path_key", 1, os.path.normcase)
         db.execute("""
             CREATE TABLE IF NOT EXISTS reports (
@@ -42,6 +43,13 @@ def _db():
             if not db.execute(has_digest).fetchone():
                 db.execute("ALTER TABLE reports ADD COLUMN digest TEXT")
             db.commit()
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS published_hashes (
+                report TEXT REFERENCES reports(id) ON DELETE CASCADE,
+                entry TEXT NOT NULL, sha256 BLOB NOT NULL,
+                PRIMARY KEY(report,entry)
+            ) WITHOUT ROWID
+        """)
         yield db
 
 
@@ -67,19 +75,31 @@ def _by_id(db, output, report_id):
     return old
 
 
-def check(output: Path, report_id: str):
-    """Reject mismatched copies before changing an existing report."""
+def check(output: Path, report_id: str, *, allow_replacement=False):
+    """Check ID ownership and return the registration at this output."""
     with _db() as db:
         db.execute("BEGIN")
-        old = _by_id(db, os.path.abspath(output), report_id)
+        _by_id(db, os.path.abspath(output), report_id)
         current = _by_output(db, output)
-        if current and current["id"] != report_id:
+        if current and current["id"] != report_id and not allow_replacement:
             raise ValueError("This output belongs to another catalog")
-        return _record(old) if old else None
+        return _record(current) if current else None
 
 
 def withdraw(output: Path):
     """Block new requests even if the catalog is missing or busy."""
+    # Match creation's physical parent before any lexical normalization.
+    # A link followed by '..' can identify a different registered report.
+    output = Path(output).absolute()
+    needs_parent = ".." in output.parts
+    try:
+        output = output.parent.resolve(strict=needs_parent) / output.name
+    except OSError as exc:
+        if needs_parent:
+            raise ValueError(
+                "Use the registered output path without '..' while offline"
+            ) from exc
+        # A clean registered path remains usable on an unavailable drive.
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
         row = _by_output(db, output)
@@ -90,7 +110,12 @@ def withdraw(output: Path):
 
 
 def register(
-    output: Path, meta: dict, publish: bool | None = None, *, digest=None
+    output: Path,
+    meta: dict,
+    publish: bool | None = None,
+    *,
+    digest=None,
+    hashes=None,
 ):
     """Republishing an update must not undo an earlier unpublish."""
     output = os.path.abspath(output)
@@ -117,6 +142,11 @@ def register(
                 digest,
             ),
         )
+        if publish and hashes:
+            db.executemany(
+                "INSERT INTO published_hashes VALUES (?,?,?)",
+                ((meta["id"], key, value) for key, value in hashes.items()),
+            )
         return dict(meta, output=output, published=publish)
 
 
@@ -130,15 +160,23 @@ def reports():
         ]
 
 
-def publication(report_id):
+def publication(report_id, entry=None):
     """Check publication afresh, including on each new range request."""
     with _db() as db:
+        db.execute("BEGIN")
         row = db.execute(
             "SELECT output,generated,digest FROM reports "
             "WHERE published AND id = ?",
             (report_id,),
         ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        query = "SELECT entry,sha256 FROM published_hashes WHERE report=?"
+        args = [report_id]
+        if entry is not None:
+            query += " AND entry IN ('',?)"
+            args.append(entry)
+        return dict(row, hashes=dict(db.execute(query, args)))
 
 
 def locate(report_id):
