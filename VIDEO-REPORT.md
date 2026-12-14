@@ -98,6 +98,10 @@ playback, Apple Photos, or a blocked local file, open the served report.
 Each new scan gets a distinct name unless you supply `-o`. The command
 refuses to overwrite an existing pair during creation. Pass multiple
 files or folders in one command to combine them. Directories are recursive.
+The scanner skips Finder metadata files with names starting in `._`,
+including explicit inputs and `--probe-all` scans. To remove old entries
+without probing the movies, use `--render -o Movies.html` or
+`--publish -o Movies.html`. The original files stay on disk.
 Directory links and Photos package internals are skipped.
 
 | Command | Result |
@@ -242,13 +246,33 @@ For example, set `SNE_VIDEO_REPORT_PORT=8443` or pass `--port 8443`.
   still revisits indexed movies with unfamiliar extensions.
 - `exiftool` accepts `auto`, `off`, or a path. Use explicit native paths
   when SSH sessions have a different PATH.
-- A fresh start prompts in the terminal for an encrypted key. Never put
-  its passphrase in CLI flags, shell history or configuration. Reusing a
-  running server requires no unlock.
+- A fresh start prompts for an encrypted key unless you provide a
+  passphrase file. Reusing a running server requires no unlock.
 - A busy port, permission denial or invalid certificate leaves reports
   intact. Choose another explicit port or arrange local service binding.
   Avoid running the scanner as an administrator. For local testing only,
   use `--no-tls --host 127.0.0.1 --public-host 127.0.0.1 --port 8765`.
+
+### Start with a passphrase file
+
+For unattended startup, pass a file path to the command that starts the
+viewer. A new scan, `--publish`, `--serve` and `--restart` all accept it.
+
+```powershell
+sne vr --serve --tls-passphrase-file "$HOME\.config\sneeze\viewer.pass"
+```
+
+Alternatively, set `tls_passphrase_file = "~/.config/sneeze/viewer.pass"`
+in the private TOML file or set `SNE_VIDEO_REPORT_TLS_PASSPHRASE_FILE`.
+Only supply the path. Use an absolute path or `~` to avoid depending on
+the working directory. The file holds the plaintext passphrase on a
+single line. Use UTF-8 or UTF-16 with a byte order mark. A final newline
+is optional. Leading and trailing spaces are significant.
+
+Keep the file outside scan folders and source control. Restrict access
+to your account. Anyone who can read both this file and the encrypted
+private key can unlock the key. The controller reads it only when the
+key needs unlocking. An unreadable or invalid file stops startup.
 
 ## Manage the shared server
 
