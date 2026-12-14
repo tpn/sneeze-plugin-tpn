@@ -72,7 +72,8 @@ def test_finder_sidecars_ignored_even_when_supplied(run, tmp_path):
     movie = clip(folder)
     sidecar = clip(folder, "._movie.mp4")
     clip(folder, "._notes")
-    run(folder, sidecar, probe_all=True)
+    log = run(folder, sidecar, probe_all=True)
+    assert "Skipped 1 Finder metadata file" in log
     assert run.calls == [movie]
     assert run.read()["roots"] == [str(folder)]
     assert [r["name"] for r in run.read()["rows"]] == [movie.name]
@@ -97,6 +98,23 @@ def test_old_finder_rows_disappear_without_processing(
     (row,) = run.read()["rows"]
     assert row["name"] == movie.name and not row.get("duplicate")
     assert sidecar.read_bytes() == b"short"
+
+
+def test_only_finder_inputs_never_create_or_republish(run, tmp_path):
+    folder = tmp_path / "Videos"
+    sidecar = clip(folder, "._movie.mov")
+    with pytest.raises(ValueError, match="Only Finder"):
+        run(sidecar)
+    assert not run.path.exists()
+    assert not catalog.database(run.path).exists()
+    assert not registry.reports()
+
+    run(clip(folder))
+    before = run.path.read_bytes()
+    with pytest.raises(ValueError, match="Only Finder"):
+        run(sidecar, amend=True)
+    assert run.path.read_bytes() == before
+    assert len(run.calls) == 1
 
 
 def test_icloud_uses_logical_finder_prefix(tmp_path, monkeypatch):

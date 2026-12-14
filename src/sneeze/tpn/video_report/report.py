@@ -121,9 +121,10 @@ def choose_action(options, inputs):
     return action
 
 
-def _roots(args, photos):
+def _roots(args, photos, err):
     """Only explicitly supplied sources authorize a change of scope."""
     roots = {}
+    skipped = 0
     for arg in args:
         path = Path(arg).expanduser().absolute()
         if path.is_symlink() or path.is_junction():
@@ -135,6 +136,7 @@ def _roots(args, photos):
             path = path.resolve(strict=True)
         elif path.is_file():
             if finder_sidecar(path):
+                skipped += 1
                 continue
             kind = "file"
             # Resolve the ancestry without opening a cloud-only leaf.
@@ -148,6 +150,13 @@ def _roots(args, photos):
         if sys.platform != "darwin":
             raise ValueError("--photos requires macOS")
         roots[PHOTOS] = "photos"
+    if skipped and not roots:
+        raise ValueError(
+            "Only Finder metadata files were supplied. "
+            "Provide a movie or folder instead."
+        )
+    if skipped:
+        print(f"Skipped {skipped} Finder metadata file(s).", file=err)
     return roots
 
 
@@ -316,7 +325,7 @@ def execute(args, options, out, err):
         return
 
     cloud.protect()
-    roots = _roots(args, options.get("photos"))
+    roots = _roots(args, options.get("photos"), err)
     name = options.get("output")
     if not name:
         prefix = "Photos" if list(roots) == [PHOTOS] else "Videos"
