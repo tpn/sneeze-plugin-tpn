@@ -34,25 +34,28 @@ def identity(path):
 
 def finder_sidecar(path):
     """AppleDouble metadata, including iCloud's placeholder spelling."""
-    return path.name.startswith("._") or cloud.logical_path(
-        path
-    ).name.startswith("._")
+    return cloud.logical_path(path).name.startswith("._")
 
 
-def discard_sidecars(cat):
-    """Exclude old Finder rows from the pending report, never from disk."""
+def hide_sidecars(cat):
+    """Keep old payloads even when a genuine movie has a Finder-like name."""
     keys = [
         key
         for (key,) in cat.db.execute(
             "SELECT identity FROM entries WHERE generation=? "
-            "AND instr(identity, '._') > 0",
+            "AND status != 'ignored' AND instr(identity, '._') > 0",
             (cat.pending,),
         )
         if not key.startswith(PHOTOS + "/")
         and Path(key).name.startswith("._")
     ]
-    for key in keys:
-        cat.remove(key)
+    if keys:
+        with cat.db:
+            cat.db.executemany(
+                "UPDATE entries SET status='ignored' "
+                "WHERE generation=? AND identity=?",
+                ((cat.pending, key) for key in keys),
+            )
     return bool(keys)
 
 
@@ -98,7 +101,7 @@ def confirmed_missing(row):
     return False
 
 
-def _infer_root_types(roots, root_types, refs):
+def infer_root_types(cat, roots, root_types):
     """Recover older scan scopes only from prior catalog membership."""
     unknown = set(roots).difference(root_types)
     if not unknown:
@@ -106,8 +109,12 @@ def _infer_root_types(roots, root_types, refs):
     if PHOTOS in unknown:
         root_types[PHOTOS] = "photos"
         unknown.remove(PHOTOS)
-    for key, ref in refs.items():
-        for root in unknown.intersection(json.loads(ref["sources"])):
+    # Hidden rows still establish a legacy root's original scope.
+    for key, sources in cat.db.execute(
+        "SELECT identity,sources FROM entries WHERE generation=?",
+        (cat.pending,),
+    ):
+        for root in unknown.intersection(json.loads(sources)):
             path = Path(root)
             if key == identity(cloud.logical_path(path)):
                 # A direct match takes precedence over any descendants.
@@ -428,7 +435,7 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
     cloud.protect()
     tools = media.Tools.find(s)
     recipe = [RECIPE, tools.ffprobe, tools.ffmpeg, tools.exiftool]
-    discard_sidecars(cat)
+    hide_sidecars(cat)
     refs = cat.index()
     prior = (
         dict(
@@ -442,7 +449,7 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
     )
     issues = []
     if root_types is not None:
-        _infer_root_types(roots, root_types, refs)
+        infer_root_types(cat, roots, root_types)
     with Progress(out) as discovery:
         found = discover(
             roots,

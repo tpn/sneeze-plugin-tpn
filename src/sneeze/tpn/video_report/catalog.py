@@ -243,7 +243,9 @@ class Catalog:
         return {
             r["identity"]: dict(r)
             for r in self.db.execute(
-                "SELECT * FROM entries WHERE generation=?", (self.pending,)
+                "SELECT * FROM entries WHERE generation=? "
+                "AND status != 'ignored'",
+                (self.pending,),
             )
         }
 
@@ -341,7 +343,7 @@ class Catalog:
 def _rows(db, generation):
     for row in db.execute(
         "SELECT data FROM entries JOIN payloads USING(revision) "
-        "WHERE generation=? ORDER BY identity",
+        "WHERE generation=? AND status != 'ignored' ORDER BY identity",
         (generation,),
     ):
         yield json.loads(row[0])
@@ -400,7 +402,7 @@ def lookup(output, entry_id, report_id=None, publication=None):
             return None
         item = db.execute(
             "SELECT data FROM entries JOIN payloads USING(revision) "
-            "WHERE entries.id=? AND generation=?",
+            "WHERE entries.id=? AND generation=? AND status != 'ignored'",
             (entry_id, cat.active),
         ).fetchone()
     if item:

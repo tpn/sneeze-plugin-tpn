@@ -99,6 +99,33 @@ def test_old_finder_rows_disappear_without_processing(
     assert sidecar.read_bytes() == b"short"
 
 
+def test_icloud_uses_logical_finder_prefix(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert not scan.finder_sidecar(tmp_path / "._draft.mov.icloud")
+    assert scan.finder_sidecar(tmp_path / ".._draft.mov.icloud")
+
+
+def test_ignored_movie_keeps_its_cached_payload(run, tmp_path, monkeypatch):
+    movie = clip(tmp_path / "Videos", "._interview.mp4")
+    with monkeypatch.context() as old:
+        old.setattr(scan, "finder_sidecar", lambda _: False)
+        run(movie.parent)
+    (before,) = run.read()["rows"]
+    movie.unlink()
+    for action in ("render", "publish", "refresh"):
+        run(**{action: True})
+        assert run.read()["rows"] == []
+        assert run.read()["count"] == 0
+        assert catalog.lookup(run.path, before["id"]) is None
+        with catalog.writer(run.path) as cat:
+            ref = cat.db.execute(
+                "SELECT * FROM entries WHERE generation=? AND id=?",
+                (cat.active, before["id"]),
+            ).fetchone()
+            assert ref["status"] == "ignored"
+            assert cat.load(ref) == before
+
+
 def test_overlaps_duplicates_moves_and_pruning(run, tmp_path, monkeypatch):
     a = clip(tmp_path / "Movies", "first #1.mp4")
     b = clip(tmp_path / "Movies", "second.mov")

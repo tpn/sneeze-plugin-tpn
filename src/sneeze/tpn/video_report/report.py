@@ -16,8 +16,9 @@ from .catalog import encode
 from .scan import (
     PHOTOS,
     confirmed_missing,
-    discard_sidecars,
     finder_sidecar,
+    hide_sidecars,
+    infer_root_types,
     inside_library,
     scan,
 )
@@ -169,7 +170,7 @@ def _prune(cat, out):
     ):
         return False
     cat.begin([])
-    discard_sidecars(cat)
+    hide_sidecars(cat)
     for row in missing:
         if confirmed_missing(row):
             cat.remove(os.path.normcase(row["path"]))
@@ -198,7 +199,7 @@ def _generate(
         if not previous:
             raise ValueError("No completed scan. Use --resume.")
         cat.begin([])
-        if discard_sidecars(cat):
+        if hide_sidecars(cat):
             cat.annotate()
     else:
         if action == "refresh":
@@ -227,9 +228,10 @@ def _generate(
                 root_types=root_types,
             )
         else:
-            discard_sidecars(cat)
+            hide_sidecars(cat)
             cat.annotate()
     roots = list(dict.fromkeys(old_roots + roots))
+    infer_root_types(cat, roots, root_types)
     for root in list(roots):
         if root_types.get(root) == "file" and finder_sidecar(Path(root)):
             roots.remove(root)
@@ -245,7 +247,9 @@ def _generate(
                 cat.remove(key)
         rows = iter(allowed)
     count = cat.db.execute(
-        "SELECT count(*) FROM entries WHERE generation=?", (cat.pending,)
+        "SELECT count(*) FROM entries WHERE generation=? "
+        "AND status != 'ignored'",
+        (cat.pending,),
     ).fetchone()[0]
     header = dict(
         id=cat.id,

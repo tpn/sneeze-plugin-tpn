@@ -106,9 +106,11 @@ Each new scan gets a distinct name unless you supply `-o`. The command
 refuses to overwrite an existing pair during creation. Pass multiple
 files or folders in one command to combine them. Directories are recursive.
 The scanner skips Finder metadata files with names starting in `._`,
-including explicit inputs and `--probe-all` scans. To remove old entries
+including explicit inputs and `--probe-all` scans. To hide old entries
 without probing the movies, use `--render -o Movies.html` or
-`--publish -o Movies.html`. The original files stay on disk.
+`--publish -o Movies.html`. Cached metadata and previews stay in SQLite.
+The scanner leaves files on disk untouched. It checks the logical filename
+of iCloud placeholders, so a movie named `_draft.mov` is still included.
 Directory links and Photos package internals are skipped.
 
 | Command | Result |
