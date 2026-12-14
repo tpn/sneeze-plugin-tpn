@@ -79,6 +79,13 @@ Open the HTML directly for previews and ordinary file playback on the
 scanning computer. Some browsers restrict local file access. For remote
 playback, Apple Photos, or a blocked local file, open the served report.
 
+- Choose System, Light or Dark at the top of a report or the shared report
+  picker. System follows the device's current appearance. The browser saves
+  an override when storage is available.
+- On desktop, drag the right edge of Filename to resize it. Double-click
+  the divider to fit the longest matching filename across all pages. With
+  the divider focused, use Left and Right to resize, End to fit or Home to
+  reset. The table scrolls horizontally as needed.
 - Hover or focus a thumbnail to see sampled frames. Use Details for the
   player, individual stream metadata and original tags. On touchscreens
   use the preview buttons in Details.
@@ -160,6 +167,20 @@ Use `--cloud skip` to suppress downloads or `--cloud download` to allow
 them explicitly for that invocation. Ctrl+C cancels queued work. A provider
 may finish a transfer already in progress or retain downloaded bytes.
 The scanner never pins, unpins or forces eviction.
+
+For an unattended OneDrive scan, keep the output outside the synced folder.
+Make sure the disk has room for downloaded videos. Use the second command
+only after an interruption. Repeat the download permission when resuming.
+
+```powershell
+$out = "$HOME\Personal-OneDrive.html"
+sne vr --no-serve --cloud download --discovery-jobs 4 --jobs 2 -o $out "$HOME\OneDrive"
+sne vr --no-serve --resume --cloud download --discovery-jobs 4 --jobs 2 -o $out
+```
+
+Download requests run one at a time. The worker settings control discovery
+and media processing. Use `--probe-all` only if you also want to examine
+unrecognized file types, which can download unrelated files.
 
 Windows uses Cloud Files state and hydration where supported. On macOS
 the scanner guards dataless files and checks iCloud availability. Some
@@ -308,7 +329,7 @@ Restart after changing the listener, key, certificate or executable paths.
 Run the Python tests in `tests/test_video_report*.py` and Ruff.
 The Node browser checks use Playwright and the benchmark also needs
 FFmpeg and OpenSSL. Set `VIDEO_REPORT_BROWSER=msedge` for installed Edge.
-Run `node --test tests/video_report_browser.cjs` and
+Run `node --test tests/video_report_browser.cjs tests/video_report_theme.cjs` and
 `node tests/video_report_benchmark.cjs`. Use disposable test data.
 The browser benchmark measures synthetic snapshots. Initial scan time
 also depends on codecs, disk throughput, movie length and cloud transfers.
