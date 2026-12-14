@@ -130,6 +130,8 @@ def test_icloud_prefers_real_entry_when_stub_remains(
     movie = clip(tmp_path, "_clip.mov")
     stub = clip(tmp_path, "._clip.mov.icloud")
     monkeypatch.setattr(sys, "platform", "darwin")
+    # Simulate an empty attribute list without calling the host libc as Darwin.
+    monkeypatch.setattr(cloud, "_mac_xattr", lambda path, name=None: b"")
     monkeypatch.setattr(
         cloud,
         "describe",
