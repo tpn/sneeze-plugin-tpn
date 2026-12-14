@@ -636,7 +636,8 @@ def test_busy_or_unsafe_listener(viewer):
         server.tls_context(replace(viewer, tls=True), None)
 
 
-def test_tls_unlock_and_hostname(viewer, tmp_path, monkeypatch):
+@pytest.fixture
+def encrypted_viewer(viewer, tmp_path):
     openssl = shutil.which("openssl")
     if not openssl:
         pytest.skip("OpenSSL CLI required for temporary test certificate")
@@ -672,8 +673,13 @@ def test_tls_unlock_and_hostname(viewer, tmp_path, monkeypatch):
         input=b"temporary-test-only\n",
         capture_output=True,
         check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
-    tls = replace(viewer, tls=True, cert=str(pem), key=str(key))
+    return replace(viewer, tls=True, cert=str(pem), key=str(key))
+
+
+def test_tls_unlock_and_hostname(encrypted_viewer, monkeypatch):
+    tls = encrypted_viewer
     try:
         monkeypatch.setattr(daemon, "_passphrase", lambda: "wrong")
         with pytest.raises(RuntimeError, match="TLS"):
@@ -694,3 +700,72 @@ def test_tls_unlock_and_hostname(viewer, tmp_path, monkeypatch):
                 assert b"temporary-test-only" not in item.read_bytes()
     finally:
         control("stop", tls)
+
+
+@pytest.fixture
+def file_unlock(encrypted_viewer, tmp_path, monkeypatch):
+    def no_prompt(*args, **kwargs):
+        pytest.fail("A configured passphrase file must not prompt")
+
+    monkeypatch.setattr("getpass.getpass", no_prompt)
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    path = tmp_path / "private unlock.txt"
+    tls = replace(encrypted_viewer, tls_passphrase_file=str(path))
+    return tls, path
+
+
+def check_private_output(path, out, capsys, error=""):
+    captured = capsys.readouterr()
+    normal = out.getvalue() + captured.out + captured.err
+    for state in daemon._runtime().glob("state*"):
+        normal += state.read_text(encoding="utf-8")
+    assert path.name not in normal
+    for secret in ("temporary-test-only", "incorrect-test-only"):
+        assert secret not in normal
+        assert secret not in str(error)
+
+
+def test_tls_passphrase_file_start_and_reuse(file_unlock, capsys):
+    tls, path = file_unlock
+    path.write_bytes(b"temporary-test-only\r\n")
+    path.chmod(0o600)
+    out = io.StringIO()
+    try:
+        url = server.origin(tls)
+        assert server.control("serve", tls, out) == url
+        assert request(tls)[0] == 200
+        initial = daemon._state(daemon._runtime())["instance"]
+        assert server.control("status", None, out) == url
+        check_private_output(path, out, capsys)
+
+        # A running worker has already unlocked its key. Reuse must not
+        # depend on the file still being available or readable.
+        path.unlink()
+        assert server.control("serve", tls, out) == url
+        path.mkdir()
+        assert server.control("serve", tls, out) == url
+        assert daemon._state(daemon._runtime())["instance"] == initial
+        assert request(tls)[0] == 200
+        check_private_output(path, out, capsys)
+    finally:
+        server.control("stop", None, out)
+    check_private_output(path, out, capsys)
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "wrong"])
+def test_tls_passphrase_file_failure(file_unlock, capsys, missing):
+    tls, path = file_unlock
+    if missing:
+        failure, message = ValueError, "Cannot read TLS passphrase file"
+    else:
+        path.write_bytes(b"incorrect-test-only\n")
+        path.chmod(0o600)
+        failure, message = RuntimeError, "TLS failed"
+    out = io.StringIO()
+    try:
+        with pytest.raises(failure, match=message) as exc:
+            server.control("serve", tls, out)
+        assert server.control("status", None, out) is None
+        check_private_output(path, out, capsys, error=exc.value)
+    finally:
+        server.control("stop", None, out)

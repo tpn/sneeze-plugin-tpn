@@ -27,6 +27,7 @@ class Settings:
     port: int = 443
     cert: str = ""
     key: str = ""
+    tls_passphrase_file: str = ""
     ffmpeg: str = "ffmpeg"
     ffprobe: str = "ffprobe"
     exiftool: str = "auto"
