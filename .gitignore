@@ -10,3 +10,14 @@ dist/
 .pytest_cache/
 .ruff_cache/
 .venv/
+video-report*.html
+video-report*.toml
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+*.decrypted
+.certs/
+*.sqlite3
+*.sqlite3-*
