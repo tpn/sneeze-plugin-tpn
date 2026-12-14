@@ -801,6 +801,20 @@ def test_tls_unlock_and_hostname(encrypted_viewer, monkeypatch):
         )
         assert control("serve", tls) == server.origin(tls)
         assert request(tls)[0] == 200
+        # A raw EOF on a close-delimited response fails strict TLS clients.
+        ctx = ssl.create_default_context(cafile=tls.cert)
+        with (
+            socket.create_connection((tls.host, tls.port), timeout=5) as raw,
+            ctx.wrap_socket(
+                raw,
+                server_hostname=tls.public_host,
+                suppress_ragged_eofs=False,
+            ) as stream,
+        ):
+            host = f"{tls.public_host}:{tls.port}"
+            stream.sendall(f"GET / HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
+            response = b"".join(iter(lambda: stream.recv(4096), b""))
+            assert b"Media Viewer" in response
         for item in daemon._runtime().iterdir():
             if item.name.startswith("state"):
                 assert b"temporary-test-only" not in item.read_bytes()

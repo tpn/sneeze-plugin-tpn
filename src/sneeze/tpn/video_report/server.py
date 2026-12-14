@@ -10,7 +10,7 @@ import ssl
 import stat
 import subprocess
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import chain
@@ -436,6 +436,13 @@ class Viewer(BaseHTTPRequestHandler):
                         "<script>", f'<script nonce="{nonce}">'
                     )
                 self.wfile.write(part.encode("utf-8"))
+            # For close-delimited HTML, clients need TLS close_notify to
+            # distinguish a complete page from a truncated response.
+            if isinstance(self.connection, ssl.SSLSocket):
+                self.wfile.flush()
+                with suppress(OSError):
+                    self.connection.settimeout(0.25)
+                    self.connection.unwrap()
 
     def _send_media(self, stream, size, mime):
         fields = self.headers.get_all("Range", [])
