@@ -133,6 +133,40 @@ def test_catalog_recovers_publication_failure(run, tmp_path, monkeypatch):
     assert len(run.calls) == 2
 
 
+@pytest.mark.parametrize("after_rename", [False, True])
+def test_first_resume_checks_existing_html(
+    run, tmp_path, monkeypatch, after_rename
+):
+    movie = clip(tmp_path / "Movies")
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if after_rename:
+            patch.setattr(catalog.Catalog, "publish", interrupt)
+        else:
+            patch.setattr(report, "save_report", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            run(movie)
+    original = run.path.read_bytes() if after_rename else None
+    database = catalog.database(run.path)
+    before = database.read_bytes()
+    run.path.write_bytes(b"unrelated HTML")
+    with pytest.raises(ValueError, match="unfinished scan"):
+        run(resume=True)
+    assert run.path.read_bytes() == b"unrelated HTML"
+    assert database.read_bytes() == before
+    assert not registry.reports()
+    if original is None:
+        run.path.unlink()
+    else:
+        run.path.write_bytes(original)
+    run(resume=True)
+    assert run.read()["count"] == 1
+    assert len(run.calls) == 1
+
+
 def test_no_serve_survives_interruption_and_unpublish(
     run, tmp_path, monkeypatch
 ):

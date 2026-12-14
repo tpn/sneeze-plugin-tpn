@@ -59,7 +59,8 @@ def render(data):
     return "".join(parts(data, data["rows"]))
 
 
-def save_report(output, header, rows):
+def save_report(cat, header, rows):
+    output = cat.output
     digest = hashlib.sha256()
     with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as fp:
         temp = Path(fp.name)
@@ -71,6 +72,8 @@ def save_report(output, header, rows):
             fp.flush()
             os.fsync(fp.fileno())
             fp.close()
+            if cat.active is None:
+                cat.prepare_first_output(digest.hexdigest())
             temp.replace(output)
         finally:
             fp.close()
@@ -206,7 +209,7 @@ def _generate(cat, action, roots, s, options, out, err, shared):
     # settings before replacing either snapshot, even with --no-serve on
     # an already shared report. Do not hold the lock during a scan.
     with daemon.publication(s) if shared else nullcontext():
-        digest = save_report(cat.output, header, rows)
+        digest = save_report(cat, header, rows)
         cat.publish(header, digest)
         # A withdrawal during the scan wins unless explicitly publishing.
         publish = None if shared and action != "publish" else shared
@@ -272,6 +275,8 @@ def execute(args, options, out, err):
     if str(output) in roots:
         raise ValueError("Input and output must differ")
     with catalog.writer(output, create=action == "create") as cat:
+        if action == "resume" and cat.active is None:
+            cat.check_first_output()
         registered = (
             registry.check(output, cat.id) if action != "create" else None
         )

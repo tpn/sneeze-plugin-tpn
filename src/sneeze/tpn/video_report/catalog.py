@@ -126,10 +126,12 @@ class Catalog:
         ).fetchone()
         return json.loads(row[0]) if row and row[0] else {}
 
-    def digest(self):
-        return self.db.execute(
-            "SELECT digest FROM scans WHERE generation=?", (self.active,)
-        ).fetchone()[0]
+    def digest(self, generation=None):
+        gen = self.active if generation is None else generation
+        row = self.db.execute(
+            "SELECT digest FROM scans WHERE generation=?", (gen,)
+        ).fetchone()
+        return row[0] if row else None
 
     def matches_publication(self, record):
         """An unrelated registry may have updated the same catalog."""
@@ -143,13 +145,35 @@ class Catalog:
             data.get("serverUrl", True)
         )
 
-    def matches_snapshot(self):
-        if not self.active or not self.output.is_file():
+    def matches_snapshot(self, generation=None):
+        saved = self.digest(generation)
+        if not saved or not self.output.is_file():
             return False
         with self.output.open("rb") as stream:
-            return (
-                self.digest()
-                == hashlib.file_digest(stream, "sha256").hexdigest()
+            return saved == hashlib.file_digest(stream, "sha256").hexdigest()
+
+    def check_first_output(self):
+        if (
+            self.output.is_symlink()
+            or self.output.is_junction()
+            or (
+                self.output.exists()
+                and not self.matches_snapshot(self.pending)
+            )
+        ):
+            raise ValueError(
+                "Output exists and does not match the unfinished scan. "
+                "Move that file before using --resume."
+            )
+
+    def prepare_first_output(self, digest):
+        # An interruption after the rename but before publication leaves
+        # valid HTML. Record its identity before making the file visible.
+        self.check_first_output()
+        with self.db:
+            self.db.execute(
+                "UPDATE scans SET digest=? WHERE generation=?",
+                (digest, self.pending),
             )
 
     def begin(self, sources, resume=False):
