@@ -78,7 +78,14 @@ class VideoReport(InvariantAwareCommand):
 
     class JobsArg(StringInvariant):
         _arg = "-j/--jobs"
-        _help = "Concurrent media jobs (1-32, default 2)."
+        _metavar = "N"
+        _help = "Concurrent media processing jobs (1-32, default 2)."
+        _mandatory = False
+
+    class DiscoveryJobsArg(StringInvariant):
+        _arg = "--discovery-jobs"
+        _metavar = "N"
+        _help = "Processes for folder traversal (1-32, default 4)."
         _mandatory = False
 
     class PublishArg(BoolInvariant):

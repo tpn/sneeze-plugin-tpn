@@ -49,6 +49,8 @@ def run(tmp_path, monkeypatch):
     def invoke(*inputs, **options):
         out = io.StringIO()
         options.setdefault("output", str(invoke.path))
+        # These provider mocks only exist in the test process.
+        options.setdefault("discovery_jobs", 1)
         report.execute(list(inputs), options, out, out)
         return out.getvalue()
 

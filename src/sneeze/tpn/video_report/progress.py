@@ -28,6 +28,7 @@ class Progress:
         self.stage = "Discovering" if total is None else "Processing"
         self._stop = threading.Event()
         self._width = 0
+        self._tick = 0
         self._unicode = (getattr(out, "encoding", "") or "").lower() in {
             "utf-8",
             "utf8",
@@ -81,7 +82,7 @@ class Progress:
         if self.total is None and not final:
             pulse = ("▒▓█▓▒" if self._unicode else "=###=")[: size - 1]
             travel = size - len(pulse)
-            offset = abs(int(seconds * 10) % (travel * 2) - travel)
+            offset = abs(self._tick % (travel * 2) - travel)
             bar = (fill * offset + pulse).ljust(size, fill)
         else:
             n = size if final else self.done * size // self.total
@@ -105,6 +106,7 @@ class Progress:
 
     def _animate(self):
         while not self._stop.wait(0.1):
+            self._tick += 1
             self._draw()
 
     def __enter__(self):

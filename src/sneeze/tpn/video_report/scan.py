@@ -1,12 +1,21 @@
 """Separate metadata-only discovery, one consent decision and bounded work."""
 
 import json
+import multiprocessing
 import os
 import stat
 import subprocess
 import sys
 import threading
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from collections import deque
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    ProcessPoolExecutor,
+    ThreadPoolExecutor,
+    wait,
+)
+from concurrent.futures.process import BrokenProcessPool
+from itertools import batched
 from pathlib import Path
 
 from . import cloud, media
@@ -82,38 +91,49 @@ def _infer_root_types(roots, root_types, refs):
                 root_types.setdefault(root, "directory")
 
 
-def discover(
-    roots, output, probe_all, issues, known=(), root_types=None, progress=None
-):
-    found = {}
-    parents = {}
-    excluded = {output, output.with_suffix(".sqlite3")}
+def _skip(folder):
+    return (
+        folder.suffix.lower() == ".photoslibrary"
+        or folder.is_symlink()
+        or folder.is_junction()
+    )
 
-    def add(path, root):
-        if progress:
-            progress.files += 1
-        logical = cloud.logical_path(path)
-        explicit = str(path) == root
-        ext = logical.suffix.lower()
-        key = identity(logical)
-        if logical in excluded or (
-            not explicit
-            and not probe_all
-            and key not in known
-            and ext
-            and ext not in media.VIDEO_EXTENSIONS
-        ):
-            return
-        if key in found:
-            found[key]["members"].add(root)
-            found[key]["explicit"] |= explicit
-            return
+
+def _list_folder(folder):
+    """List once without following directory links or junctions."""
+    dirs, files, issues = [], [], []
+    try:
+        parent_identity(folder)
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        child = folder / entry.name
+                        if not _skip(child):
+                            dirs.append(child)
+                    elif not entry.is_symlink():
+                        files.append(entry.name)
+                except _ERRORS as exc:
+                    issues.append(f"{entry.path}: {exc}")
+    except _ERRORS as exc:
+        return [], [], [f"{folder}: {exc}"]
+    return sorted(dirs), sorted(files), issues
+
+
+def _metadata(folder, names):
+    """Metadata only. Content reads wait for the single consent decision."""
+    rows, issues = [], []
+    try:
+        parent = parent_identity(folder)
+    except _ERRORS as exc:
+        return [], [f"{folder}: {exc}"]
+    for name in names:
+        path = folder / name
         try:
-            if path.parent not in parents:
-                parents[path.parent] = parent_identity(path.parent)
+            logical = cloud.logical_path(path)
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
-                return
+                continue
             provider, status = cloud.describe(path, info)
             row = dict(
                 name=logical.name,
@@ -123,26 +143,109 @@ def discover(
                 mtimeNs=str(info.st_mtime_ns),
                 modified=media.timestamp(info.st_mtime),
                 signature=media.signature(info),
-                parentIdentity=parents[path.parent],
+                parentIdentity=parent,
                 cloud=provider,
                 status=status,
                 filesystem=cloud.filesystem_metadata(path, info),
-                source=root,
             )
             if hasattr(info, "st_birthtime"):
                 row["fileCreated"] = media.timestamp(info.st_birthtime)
-            found[key] = dict(row=row, members={root}, explicit=explicit)
-            if progress:
-                progress.candidates = len(found)
+            rows.append(row)
         except _ERRORS as exc:
             issues.append(f"{path}: {exc}")
+    return rows, issues
 
-    def skip(folder):
-        return (
-            folder.suffix.lower() == ".photoslibrary"
-            or folder.is_symlink()
-            or folder.is_junction()
+
+def _walk(path, jobs, select, accept, issues, progress):
+    """Keep a bounded set of listings and metadata batches in flight."""
+    queue = deque([(path, None)])
+    pending = {}
+    # Spawn avoids inheriting the SQLite writer, progress thread or native
+    # Photos state. Workers never prompt, print, open SQLite or read content.
+    pool = None
+
+    def collect(folder, names, result):
+        issues.extend(result[-1])
+        if names is not None:
+            if progress:
+                progress.files += len(names)
+            for row in result[0]:
+                accept(row)
+            return
+        children, files, _ = result
+        if progress:
+            progress.folders += 1
+        queue.extend((child, None) for child in children)
+        selected = [name for name in files if select(folder / name)]
+        if progress:
+            progress.files += len(files) - len(selected)
+        # Split a single large flat directory across processes too.
+        for batch in reversed(list(batched(selected, 64))):
+            queue.appendleft((folder, batch))
+
+    try:
+        while queue or pending:
+            # Avoid worker startup for a small folder or a single chain.
+            if pool is None and jobs > 1 and len(queue) > 1:
+                pool = ProcessPoolExecutor(
+                    max_workers=jobs,
+                    mp_context=multiprocessing.get_context("spawn"),
+                    initializer=cloud.protect,
+                )
+            if queue and len(pending) < 2 * jobs:
+                folder, names = queue.popleft()
+                fn, args = (
+                    (_list_folder, (folder,))
+                    if names is None
+                    else (_metadata, (folder, names))
+                )
+                if pool is None:
+                    collect(folder, names, fn(*args))
+                else:
+                    pending[pool.submit(fn, *args)] = (folder, names)
+                continue
+            ready = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+            for task in ready.done:
+                collect(*pending.pop(task), task.result())
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
+
+
+def discover(
+    roots,
+    output,
+    probe_all,
+    issues,
+    known=(),
+    root_types=None,
+    progress=None,
+    discovery_jobs=1,
+):
+    found = {}
+    excluded = {output, output.with_suffix(".sqlite3")}
+
+    def select(path):
+        logical = cloud.logical_path(path)
+        ext = logical.suffix.lower()
+        return logical not in excluded and (
+            probe_all
+            or not ext
+            or ext in media.VIDEO_EXTENSIONS
+            or identity(logical) in known
         )
+
+    def accept(row):
+        key = identity(row["path"])
+        explicit = cloud.logical_path(Path(root)) == Path(row["path"])
+        if key in found:
+            found[key]["members"].add(root)
+            found[key]["explicit"] |= explicit
+            return
+        row["source"] = root
+        found[key] = dict(row=row, members={root}, explicit=explicit)
+        if progress:
+            progress.candidates = len(found)
 
     for root in roots:
         if root == PHOTOS:
@@ -164,7 +267,7 @@ def discover(
             continue
         path = Path(root)
         try:
-            if skip(path) or inside_library(path):
+            if _skip(path) or inside_library(path):
                 raise ValueError("Skipped a link or Photos library package")
             if path.parent.resolve(strict=True) != path.parent:
                 raise ValueError("Source ancestry changed since registration")
@@ -178,25 +281,20 @@ def discover(
                     "this path to authorize it."
                 )
             if kind == "file":
-                add(path, root)
+                if progress:
+                    progress.files += 1
+                if cloud.logical_path(path) not in excluded:
+                    rows, errors = _metadata(path.parent, [path.name])
+                    issues.extend(errors)
+                    for row in rows:
+                        accept(row)
             else:
-                for folder, dirs, files in path.walk(
-                    on_error=lambda e: issues.append(str(e))
-                ):
-                    if progress:
-                        progress.folders += 1
-                    try:
-                        parents[folder] = parent_identity(folder)
-                    except _ERRORS as exc:
-                        issues.append(f"{folder}: {exc}")
-                        dirs.clear()
-                        continue
-                    dirs[:] = sorted(d for d in dirs if not skip(folder / d))
-                    for name in sorted(files):
-                        add(folder / name, root)
+                _walk(path, discovery_jobs, select, accept, issues, progress)
+        except BrokenProcessPool:
+            raise
         except _ERRORS as exc:
             issues.append(f"{root}: {exc}")
-    return found
+    return dict(sorted(found.items()))
 
 
 def approve(rows, policy, out):
@@ -310,6 +408,7 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
             known=refs,
             root_types=root_types,
             progress=discovery,
+            discovery_jobs=s.discovery_jobs,
         )
     covered = set(roots)
     counts = dict(processed=0, reused=0, skipped=0, missing=0, failed=0)

@@ -19,6 +19,7 @@ class Settings:
     reports_dir: str = str(Path(SNEEZE_DATA_DIR) / "video-report" / "reports")
     cloud: str = "ask"
     jobs: int = 2
+    discovery_jobs: int = 4
     probe_all: bool = False
     tls: bool = True
     host: str = "0.0.0.0"
@@ -82,6 +83,8 @@ def settings(options):
         raise ValueError("Use --cloud download explicitly for each scan")
     if not 1 <= s.jobs <= 32 or not 1 <= s.port <= 65535:
         raise ValueError("Use jobs in 1..32 and a port in 1..65535")
+    if not 1 <= s.discovery_jobs <= 32:
+        raise ValueError("Use --discovery-jobs in 1..32")
     if (
         not s.host.strip()
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", s.public_host)
