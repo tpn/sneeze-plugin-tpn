@@ -52,7 +52,12 @@ def test_interrupt_drops_waiting_download(monkeypatch, tmp_path):
     with catalog.writer(tmp_path / "movies.html", create=True) as cat:
         roots = cat.begin([str(root)])
         with pytest.raises(KeyboardInterrupt):
-            scan.scan(cat, roots, Settings(cloud="download"), io.StringIO())
+            scan.scan(
+                cat,
+                roots,
+                Settings(cloud="download", download_jobs=1),
+                io.StringIO(),
+            )
         assert cat.index() == {}
     assert len(calls) == 1
 

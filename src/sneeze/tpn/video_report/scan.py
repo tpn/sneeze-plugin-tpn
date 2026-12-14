@@ -385,22 +385,17 @@ def approve(rows, policy, out):
         return False
 
 
-def inspect(row, tools, allowed, gate, previous=None):
+def inspect(row, tools, allowed, previous=None):
     cloud.check_cancelled()
     if row.get("photoId"):
         from . import photos
 
-        if allowed:
-            with gate:
-                cloud.check_cancelled()
-                return photos.inspect(row, tools, True, previous=previous)
-        return photos.inspect(row, tools, False, previous=previous)
+        return photos.inspect(row, tools, allowed, previous=previous)
     path = Path(row["path"])
-    if parent_identity(path.parent) != row.get("parentIdentity"):
-        raise ValueError("Source directory changed during scan")
     if allowed:
-        with gate:
-            cloud.check_cancelled()
+        with cloud.work_slot(download=True):
+            if parent_identity(path.parent) != row.get("parentIdentity"):
+                raise ValueError("Source directory changed during scan")
             # Revalidate exactly the directory entry shown at consent.
             candidate = path
             if row.get("size") is None and sys.platform == "darwin":
@@ -414,7 +409,13 @@ def inspect(row, tools, allowed, gate, previous=None):
                 raise ValueError("Cloud item changed. Refresh to retry.")
             cloud.check_cancelled()
             cloud.hydrate(path)
-    cloud.check_cancelled()
+    with cloud.work_slot():
+        return _inspect_local(row, path, tools, previous)
+
+
+def _inspect_local(row, path, tools, previous):
+    if parent_identity(path.parent) != row.get("parentIdentity"):
+        raise ValueError("Source directory changed during scan")
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("Source changed type while scanning")
@@ -519,7 +520,10 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
         c["row"] for c in todo.values() if c["row"]["status"] == "online"
     ]
     consent = approve(online, s.cloud, out)
-    gate = threading.Lock()
+    # A worker releases its transfer slot before it waits to process media.
+    # Local-only scans keep their existing worker count.
+    downloads = min(s.download_jobs, len(online)) if consent else 0
+    workers = s.jobs + downloads
     cancelled = threading.Event()
     pending = {}
 
@@ -585,19 +589,44 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
             finally:
                 progress.advance()
 
+    def work_order():
+        if not downloads or len(online) == len(todo):
+            yield from todo
+            return
+        # Start local work alongside transfers even if every online file
+        # sorts first. When either queue empties, use the full pool.
+        local, remote = deque(), deque()
+        for key, item in todo.items():
+            if item["row"]["status"] == "online":
+                remote.append(key)
+            else:
+                local.append(key)
+        while remote and local:
+            busy = sum(
+                todo[key]["row"]["status"] == "online"
+                for key in pending.values()
+            )
+            yield (remote if busy < downloads else local).popleft()
+        yield from remote
+        yield from local
+
     with (
         Progress(out, len(todo)) as progress,
         ThreadPoolExecutor(
-            max_workers=s.jobs,
+            max_workers=workers,
             initializer=cloud.init_worker,
-            initargs=(cancelled,),
+            initargs=(
+                cancelled,
+                threading.BoundedSemaphore(s.download_jobs),
+                threading.BoundedSemaphore(s.jobs),
+            ),
         ) as pool,
     ):
         try:
-            for key, candidate in todo.items():
-                row = candidate["row"]
-                online = row["status"] == "online"
-                if online and not consent:
+            for key in work_order():
+                row = todo[key]["row"]
+                needs_download = row["status"] == "online"
+                if needs_download and not consent:
                     if row.get("photoId"):
                         from .photos import has_local_version
 
@@ -613,10 +642,10 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
                     ) != row.get("parentIdentity"):
                         previous = None
                 task = pool.submit(
-                    inspect, row, tools, online and consent, gate, previous
+                    inspect, row, tools, needs_download and consent, previous
                 )
                 pending[task] = key
-                if len(pending) >= s.jobs * 2:
+                if len(pending) >= workers:
                     drain()
             while pending:
                 drain()

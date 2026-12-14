@@ -120,6 +120,47 @@ def test_consent_for_each_timeline(
         assert bool(row.get("md5")) != current_local
 
 
+def test_approved_exports_overlap_in_private_directories(
+    monkeypatch, movie, helper, tmp_path
+):
+    both = threading.Barrier(2, timeout=5)
+    request = photos._request
+
+    def export(action, **fields):
+        if action == "export":
+            assert fields["download"]
+            both.wait()
+        return request(action, **fields)
+
+    def discover():
+        for ident in ("first", "second"):
+            yield dict(movie, status="online", edited=False, photoId=ident)
+
+    monkeypatch.setattr(catalog, "SNEEZE_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr(cloud, "protect", lambda: None)
+    monkeypatch.setattr(photos, "_request", export)
+    monkeypatch.setattr(photos, "authorized", lambda ids, *_: set(ids))
+    monkeypatch.setattr(photos, "discover", discover)
+    monkeypatch.setattr(
+        media.Tools, "find", lambda _: media.Tools("p", "f", None)
+    )
+    monkeypatch.setattr(
+        media, "inspect_video", lambda *a: dict(size=8, md5="ok")
+    )
+    options = Settings(cloud="download", jobs=1, download_jobs=2)
+    with catalog.writer(tmp_path / "view.html", create=True) as cat:
+        roots = cat.begin([scan.PHOTOS])
+        scan.scan(cat, roots, options, io.StringIO())
+        rows = list(cat.rows(cat.pending))
+    assert len(rows) == 2 and all(r["status"] == "local" for r in rows)
+    destinations = {
+        Path(url2pathname(urlparse(f["destination"]).path)).parent
+        for _, f in helper
+    }
+    assert len(destinations) == 2
+    assert not any(path.exists() for path in destinations)
+
+
 def test_cancellation_between_versions(monkeypatch, movie, helper):
     stop = threading.Event()
     calls = []
@@ -138,6 +179,57 @@ def test_cancellation_between_versions(monkeypatch, movie, helper):
         with pytest.raises(CancelledError):
             task.result(timeout=5)
     assert calls == ["current"]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_wait_for_scan_export_space(
+    monkeypatch, movie, helper, tmp_path, cancel
+):
+    movie.update(edited=False, originalSize=6 << 30)
+    monkeypatch.setattr(
+        photos.shutil, "disk_usage", lambda _: SimpleNamespace(free=10 << 30)
+    )
+    started = threading.Event()
+    waiting = threading.Event()
+    release = threading.Event()
+    stop = threading.Event()
+    wait = photos._SPACE.wait
+
+    def observe(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    def extract(path, tools, info):
+        started.set()
+        assert release.wait(5)
+        return dict(size=info.st_size, md5="ok")
+
+    monkeypatch.setattr(photos._SPACE, "wait", observe)
+    monkeypatch.setattr(media, "inspect_video", extract)
+    with ThreadPoolExecutor(
+        max_workers=2, initializer=cloud.init_worker, initargs=(stop,)
+    ) as pool:
+        first = pool.submit(photos._inspect, movie, "original", None, False)
+        try:
+            assert started.wait(5)
+            next_row = dict(movie, photoId="second")
+            other = pool.submit(
+                photos._inspect, next_row, "original", None, False
+            )
+            assert waiting.wait(5)
+            assert len(helper) == 1
+            if cancel:
+                stop.set()
+                with pytest.raises(CancelledError):
+                    other.result(timeout=5)
+        finally:
+            release.set()
+        assert first.result(timeout=5)["md5"] == "ok"
+        if not cancel:
+            assert other.result(timeout=5)["md5"] == "ok"
+    assert len(helper) == (1 if cancel else 2)
+    assert not photos._reservations
+    assert not list(tmp_path.iterdir())
 
 
 def test_large_file_uses_free_space(movie, helper, tmp_path):

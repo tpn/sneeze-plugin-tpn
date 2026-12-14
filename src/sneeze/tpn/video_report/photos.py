@@ -23,6 +23,8 @@ _SUPPORT = Path.home() / "Library/Application Support/Sneeze"
 _CACHE = Path.home() / "Library/Caches/org.sneeze.video-report.photos"
 _IDLE = 300
 _LOCK = threading.RLock()
+_SPACE = threading.Condition(_LOCK)
+_reservations = {}
 
 
 def _private(path):
@@ -285,7 +287,7 @@ def cleanup():
         for item in _leases.values():
             item.invalid = True
         _sweep()
-        if _folder is not None and not _leases:
+        if _folder is not None and not _leases and not _reservations:
             shutil.rmtree(_folder, ignore_errors=True)
             os.close(_dir_fd)
             _folder = _dir_fd = None
@@ -303,11 +305,12 @@ def _export(row, version, folder, download):
     limit = shutil.disk_usage(folder).free
     known = row.get("originalSize") or 0
     if known > limit or limit == 0:
-        for item in _leases.values():
-            if not item.users:
-                item.invalid = True
-        _sweep()
-        limit = shutil.disk_usage(folder).free
+        with _LOCK:
+            for item in _leases.values():
+                if not item.users:
+                    item.invalid = True
+            _sweep()
+            limit = shutil.disk_usage(folder).free
     if limit <= 0 or (version == "original" and known > limit):
         raise OSError("Not enough free space for temporary Photos media")
     response = _request(
@@ -359,12 +362,42 @@ def open_media(row, version):
             _sweep()
 
 
+@contextmanager
+def _scan_folder(row, version):
+    """Reserve known space until this version's private export is gone."""
+    ticket = object()
+    needed = row.get(version + "Size") or 1
+    with _SPACE:
+        workspace = _workspace()
+        # Wait before acquiring a worker slot. An earlier export may need
+        # that very slot to finish processing and free the disk space.
+        while _reservations:
+            cloud.check_cancelled()
+            available = shutil.disk_usage(workspace).free
+            if available >= needed + sum(_reservations.values()):
+                break
+            _SPACE.wait(timeout=0.25)
+        cloud.check_cancelled()
+        _reservations[ticket] = needed
+    try:
+        with tempfile.TemporaryDirectory(dir=workspace) as temp:
+            yield Path(temp)
+    finally:
+        with _SPACE:
+            del _reservations[ticket]
+            _SPACE.notify_all()
+
+
 def _inspect(row, version, tools, download):
-    with _LOCK, tempfile.TemporaryDirectory(dir=_workspace()) as temp:
-        cloud.check_cancelled()
-        path = _export(row, version, Path(temp), download)
-        cloud.check_cancelled()
-        video = media.inspect_video(path, tools, path.stat())
+    with _scan_folder(row, version) as temp:
+        if download:
+            with cloud.work_slot(download=True):
+                path = _export(row, version, temp, True)
+        with cloud.work_slot():
+            if not download:
+                path = _export(row, version, temp, False)
+            cloud.check_cancelled()
+            video = media.inspect_video(path, tools, path.stat())
     if not video:
         raise OSError("Photos returned no video stream")
     # Keep resource metadata, omitting all paths and timestamps generated

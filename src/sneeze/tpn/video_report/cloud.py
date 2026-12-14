@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from concurrent.futures import CancelledError
-from contextlib import suppress
+from contextlib import contextmanager, nullcontext, suppress
 from functools import cache
 from pathlib import Path
 from xml.parsers.expat import ExpatError
@@ -28,9 +28,20 @@ SF_DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
 _worker = threading.local()
 
 
-def init_worker(cancel):
-    """Bind only this scan's workers to its cancellation signal."""
+def init_worker(cancel, downloads=None, processing=None):
+    """Share cancellation and stage limits only within this scan."""
     _worker.cancel = cancel
+    _worker.downloads = downloads
+    _worker.processing = processing
+
+
+@contextmanager
+def work_slot(*, download=False):
+    """Recheck cancellation after waiting for a transfer or media slot."""
+    stage = "downloads" if download else "processing"
+    with getattr(_worker, stage, None) or nullcontext():
+        check_cancelled()
+        yield
 
 
 def check_cancelled():
