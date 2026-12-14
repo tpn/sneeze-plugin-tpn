@@ -129,18 +129,40 @@ def _picker():
             f"<span>{item['count']:,} {label} · {date} UTC</span></a>"
         )
     body = "".join(entries) or "<p>No published reports.</p>"
-    return """<!doctype html><html lang="en"><meta charset="utf-8">
+    theme = Path(__file__).with_name("theme.js").read_text(encoding="utf-8")
+    start = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Media Viewer</title>
 <style>
-body{font:16px/1.55 system-ui,sans-serif;background:#f5f7fa;color:#172438;
-max-width:52rem;margin:8vh auto;padding:0 5vw}
-h1{letter-spacing:-.04em}a{display:flex;flex-wrap:wrap;gap:.5em 2em;
-background:white;border:1px solid #dbe1e8;border-radius:12px;
-justify-content:space-between;align-items:center;color:inherit;
-padding:1.2rem;margin:1rem 0;text-decoration:none;overflow-wrap:anywhere}
-a:hover,a:focus{border-color:#de512d}span{font-size:.9rem;color:#566173}
-</style><h1>Media Viewer</h1><nav aria-label="Reports">""" + body + "</nav>"
+:root{color-scheme:light;background:#f5f7fa;color:#172438;
+--card:white;--line:#dbe1e8;--muted:#566173}
+:root[data-theme=dark]{color-scheme:dark;background:#10151c;color:#edf2f8;
+--card:#19212b;--line:#344150;--muted:#afbdcb}
+body{font:16px/1.55 system-ui,sans-serif;max-width:52rem;
+margin:8vh auto;padding:0 5vw}
+header,a{display:flex;flex-wrap:wrap;gap:.5em 1em;
+justify-content:space-between;align-items:center}
+h1{letter-spacing:-.04em;font-size:clamp(1.3rem,5vw,2rem)}
+a,select{background:var(--card);border:1px solid var(--line);
+border-radius:12px;color:inherit}
+select{font:inherit;font-size:.9rem;padding:.45rem .7rem}
+a{padding:1.2rem;margin:1rem 0;text-decoration:none;overflow-wrap:anywhere}
+a:hover,a:focus,select:focus{border-color:#de512d}
+span{font-size:.9rem;color:var(--muted)}
+</style><header><h1>Media Viewer</h1>
+<select id="theme" aria-label="Theme">
+<option value="system">System</option>
+<option value="light">Light</option>
+<option value="dark">Dark</option>
+</select></header>"""
+    return (
+        start
+        + f"<script>{theme}</script>"
+        + '<nav aria-label="Reports">'
+        + body
+        + "</nav>"
+    )
 
 
 class _Problem(Exception):
@@ -352,7 +374,7 @@ class Viewer(BaseHTTPRequestHandler):
         if self.requestline.split()[1] != self.path:
             raise _Problem(404, "Unknown route")
         if self.path == "/":
-            return self._html(iter((_picker(),)))
+            return self._html(iter((_picker(),)), scripted=True)
         report_match = _REPORT.fullmatch(self.path)
         media_match = _MEDIA.fullmatch(self.path)
         match = report_match or media_match

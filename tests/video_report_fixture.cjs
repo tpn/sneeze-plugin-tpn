@@ -14,6 +14,7 @@ function writeReport(file, rows, header = {}) {
   const dir = path.join(__dirname, '../src/sneeze/tpn/video_report');
   const read = name => readFileSync(path.join(dir, 'report.' + name), 'utf8');
   const [start, end] = read('html').replace('/* style */', () => read('css'))
+    .replace('/* theme */', () => readFileSync(path.join(dir, 'theme.js'), 'utf8'))
     .replace('/* code */', () => read('js')).split('<!-- catalog -->');
   const data = {
     title: 'Studio archive', generated: '2026-09-16T19:24:08+00:00',

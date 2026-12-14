@@ -29,8 +29,15 @@ def _forbid_content(patch, root):
     def forbidden(*args, **kwargs):
         raise AssertionError("Discovery must not hydrate or probe media")
 
+    describe = cloud.describe
+
+    def checked_describe(path, info):
+        assert not path.name.startswith("._"), "Sidecar metadata requested"
+        return describe(path, info)
+
     for module in (builtins, io, os):
         patch.setattr(module, "open", guarded(module.open))
+    patch.setattr(cloud, "describe", checked_describe)
     patch.setattr(cloud, "hydrate", forbidden)
     patch.setattr(media, "run", forbidden)
 
@@ -63,15 +70,22 @@ def test_parallel_discovery_matches_serial(tmp_path, monkeypatch):
     hidden = root / "Hidden.photoslibrary" / "Originals" / "private.mov"
     output = root / "Review.html"
     database = output.with_suffix(".sqlite3")
+    sidecars = [
+        root / "._Movie.mp4",
+        nested / "._extensionless",
+        overlap / "._known.other",
+    ]
     flat = [root / f"clip {i:03d}.MP4" for i in range(135)]
     expected = [
         *flat,
         known,
+        root / ".movie.mp4",
         root / "no-extension",
         nested / "one.mov",
+        nested / "._folder" / "real.mov",
         shared,
     ]
-    for path in (*expected, ignored, output, database, hidden):
+    for path in (*expected, *sidecars, ignored, output, database, hidden):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"synthetic data")
     roots = {
@@ -79,8 +93,10 @@ def test_parallel_discovery_matches_serial(tmp_path, monkeypatch):
         str(overlap): "directory",
         str(shared): "file",
     }
-    # The output pair must be excluded even when supplied as known paths.
-    indexed = {scan.identity(path) for path in (known, output, database)}
+    # Prior indexing must not override the sidecar or output exclusions.
+    indexed = {
+        scan.identity(path) for path in (known, output, database, *sidecars)
+    }
     markers = tmp_path / "workers"
     markers.mkdir()
 
@@ -112,9 +128,10 @@ def test_parallel_discovery_matches_serial(tmp_path, monkeypatch):
         assert not issues
         assert set(result) == {scan.identity(p) for p in expected}
         assert progress.candidates == len(expected)
-        # Three excluded files visited once, shared visited two more times.
+        # Count skip.txt and the output pair, plus two repeat visits to
+        # shared.webm. Sidecars never contribute to either progress count.
         assert progress.files == len(expected) + 5
-        assert progress.folders == 4
+        assert progress.folders == 5
         return result
 
     serial = discover(1)

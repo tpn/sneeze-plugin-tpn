@@ -92,6 +92,54 @@ def test_file_refresh_does_not_authorize_descendants(
     assert other.name in {r["name"] for r in allowed["rows"]}
 
 
+@pytest.mark.parametrize("action", ["refresh", "render", "publish"])
+def test_legacy_folder_with_only_finder_records(
+    run, tmp_path, monkeypatch, action
+):
+    folder = tmp_path / "Movies"
+    folder.mkdir()
+    sidecar = folder / "._clip.mov"
+    sidecar.write_bytes(b"old entry")
+    with monkeypatch.context() as old:
+        old.setattr(scan, "finder_sidecar", lambda _: False)
+        run(folder)
+    assert run.inspected == [sidecar]
+    with monkeypatch.context() as old:
+        omit_root_types(old)
+        run(**{action: True})
+    saved = catalog.published(run.output)
+    assert saved["rootTypes"] == {str(folder): "directory"}
+    assert saved["rows"] == []
+    movie = folder / "clip.mov"
+    movie.write_bytes(b"movie")
+    assert run(refresh=True)["count"] == 1
+    assert run.inspected == [sidecar, movie]
+
+
+def test_legacy_literal_file_never_authorizes_icloud_directory(
+    run, tmp_path, monkeypatch
+):
+    source = tmp_path / "._clip.mov.icloud"
+    source.write_bytes(b"old file")
+    with monkeypatch.context() as old:
+        old.setattr(cloud, "logical_path", lambda p: p)
+        old.setattr(scan, "finder_sidecar", lambda _: False)
+        old.setattr(report, "finder_sidecar", lambda _: False)
+        run(source)
+    source.unlink()
+    source.mkdir()
+    (source / "child.mp4").write_bytes(b"not authorized")
+    with monkeypatch.context() as patch:
+        omit_root_types(patch)
+        patch.setattr(
+            cloud, "logical_path", lambda p: p.with_name("_clip.mov")
+        )
+        updated = run(refresh=True)
+    assert "--amend" in updated["issues"][0]
+    assert run.inspected == [source]
+    assert updated["rows"] == []
+
+
 def test_unverifiable_legacy_scope_requires_explicit_amend(
     run, tmp_path, monkeypatch
 ):

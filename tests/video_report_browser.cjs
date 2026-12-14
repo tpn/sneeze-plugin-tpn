@@ -108,6 +108,84 @@ test('all columns sort in both directions, with numeric, date, tag and tie cases
   assert.deepEqual(requests, []);
 });
 
+function filenameControls(page) {
+  const header = page.locator('#head th:has(button[data-column=name])');
+  const handle = header.getByRole('separator', { name: 'Resize filename column', exact: true });
+  const width = () => header.evaluate(th => th.getBoundingClientRect().width);
+  return { header, handle, width };
+}
+
+test('dragging or using arrows on the filename separator preserves other columns and sorting', async t => {
+  const { page, requests } = await viewer(t, rows(3), {
+    context: { viewport: { width: 1040, height: 800 } },
+  });
+  await page.click('#columns summary');
+  await page.locator('#fields input[value=md5]').check();
+  await page.click('#columns summary');
+  const { header, handle, width } = filenameControls(page);
+  const layout = () => page.locator('.scroller').evaluate(scroller => ({
+    table: scroller.querySelector('table').getBoundingClientRect().width,
+    overflow: scroller.scrollWidth - scroller.clientWidth,
+    others: [...scroller.querySelectorAll('th')]
+      .filter(th => !th.querySelector('button[data-column=name]'))
+      .map(th => th.getBoundingClientRect().width),
+  }));
+  const ids = () => page.locator('#rows tr').evaluateAll(rows => rows.map(row => row.dataset.id));
+  const initial = await ids(), before = await layout(), start = await width();
+  assert.ok(await handle.evaluate(el => el.classList.contains('filename-resize')));
+  await handle.scrollIntoViewIfNeeded();
+  const box = await handle.boundingBox();
+  assert.ok(box && box.width && box.height);
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 160, y, { steps: 8 });
+  await page.mouse.up();
+  const dragged = await width(), after = await layout();
+  assert.ok(dragged > start + 120, 'filename follows the pointer');
+  assert.ok(after.table - before.table >= dragged - start - 2, 'table grows with the column');
+  assert.ok(after.overflow > before.overflow, 'extra width scrolls horizontally');
+  assert.equal(after.others.length, before.others.length);
+  after.others.forEach((w, i) => assert.ok(w >= before.others[i] - 1, 'neighbor ' + i + ' shrank'));
+  await handle.press('ArrowRight');
+  const wider = await width();
+  assert.ok(wider > dragged);
+  await handle.press('ArrowLeft');
+  assert.ok(await width() < wider);
+  assert.deepEqual(await ids(), initial);
+  assert.equal(await header.getAttribute('aria-sort'), 'ascending');
+  await header.locator('button[data-column=name]').click();
+  assert.equal(await header.getAttribute('aria-sort'), 'descending');
+  assert.deepEqual(await ids(), initial.reverse());
+  assert.deepEqual(requests, []);
+});
+
+test('double-click fits the longest filtered filename even on a later page', async t => {
+  const data = rows(12);
+  data.slice(0, 10).forEach((row, i) => { row.name = 'Take ' + i + '.mov'; });
+  data[10].name = 'Take 99 ' + 'W'.repeat(30) + '.mov';
+  data[11].name = 'Excluded ' + 'W'.repeat(48) + '.mp4';
+  const { page, requests } = await viewer(t, data);
+  const { handle, width } = filenameControls(page);
+  await page.selectOption('#limit', '10');
+  await page.fill('#search', 'Take');
+  const longest = page.locator('#rows tr[data-id="10"] .filename');
+  assert.equal(await longest.count(), 0);
+  const start = await width();
+  await handle.dblclick();
+  const fitted = await width();
+  assert.ok(fitted > start, 'fit includes matching rows beyond the current page');
+  await page.click('#after');
+  assert.equal(await longest.textContent(), data[10].name);
+  assert.ok(await longest.evaluate(el =>
+    el.scrollWidth <= el.clientWidth + 1 && el.scrollWidth <= el.closest('td').clientWidth + 1),
+    'full filename fits without ellipsis');
+  await page.fill('#search', 'Excluded');
+  await handle.dblclick();
+  assert.ok(await width() > fitted + 80, 'the first fit ignored the longer excluded name');
+  assert.deepEqual(requests, []);
+});
+
 test('full filtered order drives paging, arrows, hover, cues and Escape focus', async t => {
   const data = rows(113);
   for (const row of data.slice(0, 102)) row.source = '/Other';

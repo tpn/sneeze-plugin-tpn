@@ -67,6 +67,106 @@ def clip(root, name="movie.mp4", data=b"short"):
     return path
 
 
+def test_finder_sidecars_ignored_even_when_supplied(run, tmp_path):
+    folder = tmp_path / "Movies"
+    movie = clip(folder)
+    sidecar = clip(folder, "._movie.mp4")
+    clip(folder, "._notes")
+    log = run(folder, sidecar, probe_all=True)
+    assert "Skipped 1 Finder metadata file" in log
+    assert run.calls == [movie]
+    assert run.read()["roots"] == [str(folder)]
+    assert [r["name"] for r in run.read()["rows"]] == [movie.name]
+    assert sidecar.read_bytes() == b"short"
+
+
+@pytest.mark.parametrize("action", ["refresh", "render", "publish"])
+def test_old_finder_rows_disappear_without_processing(
+    run, tmp_path, monkeypatch, action
+):
+    folder = tmp_path / "Movies"
+    movie = clip(folder)
+    sidecar = clip(folder, "._movie.mp4")
+    with monkeypatch.context() as old:
+        old.setattr(scan, "finder_sidecar", lambda _: False)
+        run(folder)
+    assert len(run.calls) == 2
+    assert all(r["duplicate"] for r in run.read()["rows"])
+    run.calls.clear()
+    run(**{action: True})
+    assert not run.calls
+    (row,) = run.read()["rows"]
+    assert row["name"] == movie.name and not row.get("duplicate")
+    assert sidecar.read_bytes() == b"short"
+
+
+def test_only_finder_inputs_never_create_or_republish(run, tmp_path):
+    folder = tmp_path / "Videos"
+    sidecar = clip(folder, "._movie.mov")
+    with pytest.raises(ValueError, match="Only Finder"):
+        run(sidecar)
+    assert not run.path.exists()
+    assert not catalog.database(run.path).exists()
+    assert not registry.reports()
+
+    run(clip(folder))
+    before = run.path.read_bytes()
+    with pytest.raises(ValueError, match="Only Finder"):
+        run(sidecar, amend=True)
+    assert run.path.read_bytes() == before
+    assert len(run.calls) == 1
+
+
+def test_icloud_uses_logical_finder_prefix(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert not scan.finder_sidecar(tmp_path / "._draft.mov.icloud")
+    assert scan.finder_sidecar(tmp_path / ".._draft.mov.icloud")
+
+
+@pytest.mark.parametrize("stub_first", [True, False])
+def test_icloud_prefers_real_entry_when_stub_remains(
+    tmp_path, monkeypatch, stub_first
+):
+    movie = clip(tmp_path, "_clip.mov")
+    stub = clip(tmp_path, "._clip.mov.icloud")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        cloud,
+        "describe",
+        lambda p, _: ("iCloud", "online" if p == stub else "local"),
+    )
+    paths = [stub, movie] if stub_first else [movie, stub]
+    roots = list(map(str, paths))
+    issues = []
+    found = scan.discover(roots, tmp_path / "out.html", False, issues)
+    assert not issues
+    (item,) = found.values()
+    assert item["members"] == set(roots)
+    assert item["row"]["status"] == "local"
+    assert item["row"]["size"] == movie.stat().st_size
+
+
+def test_ignored_movie_keeps_its_cached_payload(run, tmp_path, monkeypatch):
+    movie = clip(tmp_path / "Videos", "._interview.mp4")
+    with monkeypatch.context() as old:
+        old.setattr(scan, "finder_sidecar", lambda _: False)
+        run(movie.parent)
+    (before,) = run.read()["rows"]
+    movie.unlink()
+    for action in ("render", "publish", "refresh"):
+        run(**{action: True})
+        assert run.read()["rows"] == []
+        assert run.read()["count"] == 0
+        assert catalog.lookup(run.path, before["id"]) is None
+        with catalog.writer(run.path) as cat:
+            ref = cat.db.execute(
+                "SELECT * FROM entries WHERE generation=? AND id=?",
+                (cat.active, before["id"]),
+            ).fetchone()
+            assert ref["status"] == "ignored"
+            assert cat.load(ref) == before
+
+
 def test_overlaps_duplicates_moves_and_pruning(run, tmp_path, monkeypatch):
     a = clip(tmp_path / "Movies", "first #1.mp4")
     b = clip(tmp_path / "Movies", "second.mov")

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">
 <title>Video report</title>
@@ -42,7 +42,19 @@
     </div>
     <a id="server" hidden><svg><use href="#grid"/></svg><span>All reports</span></a>
     <button id="sources"><svg><use href="#folder"/></svg><span>Sources</span></button>
+    <label class="theme" title="Theme">
+      <select id="theme" aria-label="Theme">
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path fill="currentColor" stroke="none" d="M12 3a9 9 0 0 0 0 18Z"/>
+      </svg>
+    </label>
   </header>
+  <script>/* theme */</script>
   <section class="intro" aria-label="Report summary">
     <div><h1>Video report</h1><p id="generated"></p></div>
     <div id="totals"></div>

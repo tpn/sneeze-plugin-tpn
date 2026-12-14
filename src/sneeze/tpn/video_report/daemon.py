@@ -32,8 +32,8 @@ from .server import ViewerServer, origin, tls_context
 from .settings import executable
 
 # Bump when an older worker cannot enforce the current publication rules.
-# Version 2 requires the registry's per-entry catalog hashes.
-VIEWER_PROTOCOL = 2
+# Version 3 excludes hidden Finder entries from reports and their hashes.
+VIEWER_PROTOCOL = 3
 
 
 def _runtime():
@@ -217,6 +217,41 @@ def _worker():
         _write(root, phase="error", instance=instance, error=error)
 
 
+def _file_passphrase(filename):
+    """Read a single secret only when OpenSSL requests a key unlock."""
+    try:
+        path = Path(filename).expanduser()
+        if not path.is_file():
+            raise ValueError(
+                "Cannot read TLS passphrase file. Check its path."
+            )
+        with path.open("rb") as source:
+            raw = source.read(8193)
+    except (OSError, RuntimeError):
+        raise ValueError(
+            "Cannot read TLS passphrase file. Check its path and permissions."
+        ) from None
+    if len(raw) > 8192:
+        raise ValueError("TLS passphrase file exceeds 8 KiB")
+    # Windows PowerShell can write UTF-16LE with a BOM. Accept that and
+    # UTF-8 with or without a BOM, retaining meaningful spaces.
+    encoding = (
+        "utf-16"
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+        else "utf-8-sig"
+    )
+    try:
+        text = raw.decode(encoding)
+    except UnicodeError:
+        raise ValueError(
+            "TLS passphrase file must use UTF-8 or BOM-marked UTF-16"
+        ) from None
+    text = text.removesuffix("\n").removesuffix("\r")
+    if not text or any(c in text for c in "\r\n\0"):
+        raise ValueError("TLS passphrase file must contain one nonempty line")
+    return text
+
+
 def _passphrase():
     if not sys.stdin or not sys.stdin.isatty():
         raise RuntimeError(
@@ -232,7 +267,7 @@ def _passphrase():
             ) from exc
 
 
-def _start(root, options):
+def _start(root, options, *, passphrase_file=""):
     instance = secrets.token_hex(16)
     kwargs = (
         {"creationflags": subprocess.DETACHED_PROCESS}
@@ -284,7 +319,11 @@ def _start(root, options):
                     if state["phase"] == "error":
                         raise RuntimeError(state["error"])
                     if state["phase"] == "unlock" and not unlocked:
-                        send(_passphrase())
+                        send(
+                            _file_passphrase(passphrase_file)
+                            if passphrase_file
+                            else _passphrase()
+                        )
                         unlocked = True
                         deadline = time.monotonic() + 25
                 if exited:
@@ -382,7 +421,11 @@ def control(action, settings, out):
                 _check_listener(status, options)
             else:
                 origin(settings)
-                status = _start(root, options)
+                status = _start(
+                    root,
+                    options,
+                    passphrase_file=settings.tls_passphrase_file,
+                )
         if status:
             print(
                 f"Media Viewer running (PID {status['pid']}) "

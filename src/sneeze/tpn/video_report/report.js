@@ -259,6 +259,8 @@
   }
   $('defaults').onclick = () => {
     manual = false;
+    filenameWidth = undefined;
+    grid.style.removeProperty('--filename-width');
     visible = defaults();
     updateChoices();
     draw();
@@ -410,6 +412,97 @@
   $('after').onclick = () => { page++; draw(true); };
   $('limit').onchange = () => { page = 0; draw(true); };
 
+  // The table owns this width, so sorting, paging and filtering keep it.
+  const grid = $('head').closest('table');
+  const minName = 130, maxName = 16384;
+  let filenameWidth;
+
+  function resizeHandle(th) {
+    const handle = html('span', null, 'filename-resize');
+    th.className = 'filename-heading';
+    th.append(handle);
+    handle.tabIndex = 0;
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-label', 'Resize filename column');
+    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-valuemin', minName);
+    handle.setAttribute('aria-valuemax', maxName);
+    handle.title = 'Drag to resize · Double-click or press End to fit all matching filenames · Home to reset';
+    const padding = () => {
+      const style = getComputedStyle(th);
+      return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    };
+    const current = () => filenameWidth ?? Math.max(minName, Math.round(th.offsetWidth - padding()));
+    function describe() {
+      handle.setAttribute('aria-valuenow', current());
+      handle.setAttribute('aria-valuetext', current() + ' pixels');
+    }
+    function size(width) {
+      if (width == null) {
+        filenameWidth = undefined;
+        grid.style.removeProperty('--filename-width');
+        for (const cell of th.parentElement.cells) cell.style.removeProperty('min-width');
+      } else {
+        filenameWidth = Math.min(maxName, Math.max(minName, Math.round(width)));
+        grid.style.setProperty('--filename-width', filenameWidth + 'px');
+      }
+      describe();
+    }
+    function holdNeighbors() {
+      // Preserve the other columns instead of redistributing their space.
+      const others = [...th.parentElement.cells].filter(cell => cell !== th);
+      const widths = others.map(cell => cell.getBoundingClientRect().width);
+      others.forEach((cell, i) => { cell.style.minWidth = widths[i] + 'px'; });
+    }
+    function fit() {
+      const sample = $('rows').querySelector('.filename');
+      if (!sample) return;
+      const font = getComputedStyle(sample);
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.font = font.fontWeight + ' ' + font.fontSize + ' ' + font.fontFamily;
+      let width = minName;
+      for (const row of results) {
+        width = Math.max(width, ctx.measureText(row.name || identity(row)).width + 8);
+      }
+      holdNeighbors();
+      size(Math.ceil(width));
+    }
+    let drag;
+    handle.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      handle.setPointerCapture(e.pointerId);
+      drag = { id: e.pointerId, x: e.clientX, width: current() };
+      handle.classList.add('dragging');
+    };
+    handle.onpointermove = e => {
+      if (drag?.id !== e.pointerId) return;
+      if (!drag.moved) {
+        if (Math.abs(e.clientX - drag.x) < 2) return;
+        // Keep the handle stationary until a real drag, including the
+        // first press of a double-click on a table with spare width.
+        holdNeighbors();
+        drag.moved = true;
+      }
+      size(drag.width + e.clientX - drag.x);
+    };
+    handle.onlostpointercapture = () => {
+      drag = null;
+      handle.classList.remove('dragging');
+    };
+    handle.ondblclick = fit;
+    handle.onkeydown = e => {
+      if (e.key === 'Home') size(null);
+      else if (e.key === 'End' || e.key === 'Enter') fit();
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        holdNeighbors();
+        size(current() + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 64 : 16));
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    describe();
+  }
+
   function draw(scroll = false) {
     hidePeek();
     const active = [...columns.values()].filter(c => visible.has(c.id) || c.id === 'preview');
@@ -462,6 +555,8 @@
       fragment.append(tr);
     }
     body.replaceChildren(fragment);
+    const nameHeader = head.querySelector('button[data-column="name"]');
+    if (nameHeader) resizeHandle(nameHeader.parentElement);
     $('empty').hidden = results.length > 0;
     $('empty').querySelector('p').textContent = rows.length
       ? 'No videos match these filters.' : 'This report contains no videos.';

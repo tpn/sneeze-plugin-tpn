@@ -13,7 +13,15 @@ from uuid import uuid4
 
 from . import catalog, cloud, daemon, registry, server
 from .catalog import encode
-from .scan import PHOTOS, confirmed_missing, inside_library, scan
+from .scan import (
+    PHOTOS,
+    confirmed_missing,
+    finder_sidecar,
+    hide_sidecars,
+    infer_root_types,
+    inside_library,
+    scan,
+)
 from .settings import settings
 
 ASSETS = Path(__file__).parent
@@ -44,6 +52,7 @@ def parts(header, rows):
     page = (
         asset("report.html")
         .replace("/* style */", asset("report.css"))
+        .replace("/* theme */", asset("theme.js"))
         .replace("/* code */", asset("report.js"))
     )
     before, marker, after = page.partition("<!-- catalog -->")
@@ -112,9 +121,10 @@ def choose_action(options, inputs):
     return action
 
 
-def _roots(args, photos):
+def _roots(args, photos, err):
     """Only explicitly supplied sources authorize a change of scope."""
     roots = {}
+    skipped = 0
     for arg in args:
         path = Path(arg).expanduser().absolute()
         if path.is_symlink() or path.is_junction():
@@ -125,6 +135,9 @@ def _roots(args, photos):
             kind = "directory"
             path = path.resolve(strict=True)
         elif path.is_file():
+            if finder_sidecar(path):
+                skipped += 1
+                continue
             kind = "file"
             # Resolve the ancestry without opening a cloud-only leaf.
             path = path.parent.resolve(strict=True) / path.name
@@ -137,6 +150,13 @@ def _roots(args, photos):
         if sys.platform != "darwin":
             raise ValueError("--photos requires macOS")
         roots[PHOTOS] = "photos"
+    if skipped and not roots:
+        raise ValueError(
+            "Only Finder metadata files were supplied. "
+            "Provide a movie or folder instead."
+        )
+    if skipped:
+        print(f"Skipped {skipped} Finder metadata file(s).", file=err)
     return roots
 
 
@@ -159,6 +179,7 @@ def _prune(cat, out):
     ):
         return False
     cat.begin([])
+    hide_sidecars(cat)
     for row in missing:
         if confirmed_missing(row):
             cat.remove(os.path.normcase(row["path"]))
@@ -187,6 +208,8 @@ def _generate(
         if not previous:
             raise ValueError("No completed scan. Use --resume.")
         cat.begin([])
+        if hide_sidecars(cat):
+            cat.annotate()
     else:
         if action == "refresh":
             roots = old_roots
@@ -214,8 +237,14 @@ def _generate(
                 root_types=root_types,
             )
         else:
+            hide_sidecars(cat)
             cat.annotate()
     roots = list(dict.fromkeys(old_roots + roots))
+    infer_root_types(cat, roots, root_types)
+    for root in list(roots):
+        if root_types.get(root) == "file" and finder_sidecar(Path(root)):
+            roots.remove(root)
+            del root_types[root]
     rows = cat.rows(cat.pending)
     if PHOTOS in roots:
         # Permission can change during the scan. Keep the checkpoint intact
@@ -227,7 +256,9 @@ def _generate(
                 cat.remove(key)
         rows = iter(allowed)
     count = cat.db.execute(
-        "SELECT count(*) FROM entries WHERE generation=?", (cat.pending,)
+        "SELECT count(*) FROM entries WHERE generation=? "
+        "AND status != 'ignored'",
+        (cat.pending,),
     ).fetchone()[0]
     header = dict(
         id=cat.id,
@@ -294,7 +325,7 @@ def execute(args, options, out, err):
         return
 
     cloud.protect()
-    roots = _roots(args, options.get("photos"))
+    roots = _roots(args, options.get("photos"), err)
     name = options.get("output")
     if not name:
         prefix = "Photos" if list(roots) == [PHOTOS] else "Videos"

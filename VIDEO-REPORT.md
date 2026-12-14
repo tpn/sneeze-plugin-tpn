@@ -79,6 +79,13 @@ Open the HTML directly for previews and ordinary file playback on the
 scanning computer. Some browsers restrict local file access. For remote
 playback, Apple Photos, or a blocked local file, open the served report.
 
+- Choose System, Light or Dark at the top of a report or the shared report
+  picker. System follows the device's current appearance. The browser saves
+  an override when storage is available.
+- On desktop, drag the right edge of Filename to resize it. Double-click
+  the divider to fit the longest matching filename across all pages. With
+  the divider focused, use Left and Right to resize, End to fit or Home to
+  reset. The table scrolls horizontally as needed.
 - Hover or focus a thumbnail to see sampled frames. Use Details for the
   player, individual stream metadata and original tags. On touchscreens
   use the preview buttons in Details.
@@ -98,6 +105,12 @@ playback, Apple Photos, or a blocked local file, open the served report.
 Each new scan gets a distinct name unless you supply `-o`. The command
 refuses to overwrite an existing pair during creation. Pass multiple
 files or folders in one command to combine them. Directories are recursive.
+The scanner skips Finder metadata files with names starting in `._`,
+including explicit inputs and `--probe-all` scans. To hide old entries
+without probing the movies, use `--render -o Movies.html` or
+`--publish -o Movies.html`. Cached metadata and previews stay in SQLite.
+The scanner leaves files on disk untouched. It checks the logical filename
+of iCloud placeholders, so a movie named `_draft.mov` is still included.
 Directory links and Photos package internals are skipped.
 
 | Command | Result |
@@ -156,6 +169,20 @@ Use `--cloud skip` to suppress downloads or `--cloud download` to allow
 them explicitly for that invocation. Ctrl+C cancels queued work. A provider
 may finish a transfer already in progress or retain downloaded bytes.
 The scanner never pins, unpins or forces eviction.
+
+For an unattended OneDrive scan, keep the output outside the synced folder.
+Make sure the disk has room for downloaded videos. Use the second command
+only after an interruption. Repeat the download permission when resuming.
+
+```powershell
+$out = "$HOME\Personal-OneDrive.html"
+sne vr --no-serve --cloud download --discovery-jobs 4 --jobs 2 -o $out "$HOME\OneDrive"
+sne vr --no-serve --resume --cloud download --discovery-jobs 4 --jobs 2 -o $out
+```
+
+Download requests run one at a time. The worker settings control discovery
+and media processing. Use `--probe-all` only if you also want to examine
+unrecognized file types, which can download unrelated files.
 
 Windows uses Cloud Files state and hydration where supported. On macOS
 the scanner guards dataless files and checks iCloud availability. Some
@@ -242,13 +269,33 @@ For example, set `SNE_VIDEO_REPORT_PORT=8443` or pass `--port 8443`.
   still revisits indexed movies with unfamiliar extensions.
 - `exiftool` accepts `auto`, `off`, or a path. Use explicit native paths
   when SSH sessions have a different PATH.
-- A fresh start prompts in the terminal for an encrypted key. Never put
-  its passphrase in CLI flags, shell history or configuration. Reusing a
-  running server requires no unlock.
+- A fresh start prompts for an encrypted key unless you provide a
+  passphrase file. Reusing a running server requires no unlock.
 - A busy port, permission denial or invalid certificate leaves reports
   intact. Choose another explicit port or arrange local service binding.
   Avoid running the scanner as an administrator. For local testing only,
   use `--no-tls --host 127.0.0.1 --public-host 127.0.0.1 --port 8765`.
+
+### Start with a passphrase file
+
+For unattended startup, pass a file path to the command that starts the
+viewer. A new scan, `--publish`, `--serve` and `--restart` all accept it.
+
+```powershell
+sne vr --serve --tls-passphrase-file "$HOME\.config\sneeze\viewer.pass"
+```
+
+Alternatively, set `tls_passphrase_file = "~/.config/sneeze/viewer.pass"`
+in the private TOML file or set `SNE_VIDEO_REPORT_TLS_PASSPHRASE_FILE`.
+Only supply the path. Use an absolute path or `~` to avoid depending on
+the working directory. The file holds the plaintext passphrase on a
+single line. Use UTF-8 or UTF-16 with a byte order mark. A final newline
+is optional. Leading and trailing spaces are significant.
+
+Keep the file outside scan folders and source control. Restrict access
+to your account. Anyone who can read both this file and the encrypted
+private key can unlock the key. The controller reads it only when the
+key needs unlocking. An unreadable or invalid file stops startup.
 
 ## Manage the shared server
 
@@ -278,13 +325,15 @@ The background process survives terminal closure on supported hosts.
 After a reboot, start it with `--serve` or scan again. If system login
 policies terminate detached jobs, use an appropriate user service.
 Restart after changing the listener, key, certificate or executable paths.
+After upgrading an older running viewer, use `sne vr --restart` before
+publishing so the viewer understands hidden Finder entries.
 
 ## Development checks
 
 Run the Python tests in `tests/test_video_report*.py` and Ruff.
 The Node browser checks use Playwright and the benchmark also needs
 FFmpeg and OpenSSL. Set `VIDEO_REPORT_BROWSER=msedge` for installed Edge.
-Run `node --test tests/video_report_browser.cjs` and
+Run `node --test tests/video_report_browser.cjs tests/video_report_theme.cjs` and
 `node tests/video_report_benchmark.cjs`. Use disposable test data.
 The browser benchmark measures synthetic snapshots. Initial scan time
 also depends on codecs, disk throughput, movie length and cloud transfers.

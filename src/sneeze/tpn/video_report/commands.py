@@ -163,6 +163,11 @@ class VideoReport(InvariantAwareCommand):
         _help = "Path to the PEM private key."
         _mandatory = False
 
+    class TlsPassphraseFileArg(StringInvariant):
+        _arg = "--tls-passphrase-file"
+        _help = "Read the TLS key passphrase from a single-line file."
+        _mandatory = False
+
     class ReportsDirArg(StringInvariant):
         _arg = "--reports-dir"
         _help = "Parent folder for new reports with generated names."

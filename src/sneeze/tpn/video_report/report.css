@@ -87,7 +87,13 @@ tr:hover td,tr:focus-within td {background:#fdf9f6}
 .preview span,figcaption {bottom:4px; right:4px; position:absolute; font-size:11px; padding:1px 4px; border-radius:4px; color:white; background:#10121acc}
 .filename {display:block; font-weight:620; font-size:14px; cursor:pointer; padding:0; height:auto; border:none; background:transparent!important}
 .filename:hover {color:var(--accent)}
-.name {width:clamp(155px,16vw,315px)}
+.filename-heading {position:relative}
+.filename-heading button {margin-right:14px}
+.filename-resize {position:absolute; inset:0 0 0 auto; width:16px; cursor:col-resize; touch-action:none; user-select:none}
+.filename-resize::after {content:""; position:absolute; inset:11px 5px; border-inline:2px solid currentColor; opacity:.48}
+.filename-resize:hover::after,.filename-resize:focus-visible::after,.filename-resize.dragging::after {opacity:1; color:var(--accent)}
+.filename-resize:focus-visible {outline-offset:-3px}
+.name {width:var(--filename-width,clamp(155px,16vw,315px))}
 .filename,.directory,.value {max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left}
 .value {max-width:230px}
 .directory {color:var(--muted); font-size:12px; margin-top:4px; unicode-bidi:plaintext}
@@ -224,3 +230,58 @@ pre {font:12px/1.6 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:a
   .identity span {max-width:55px; line-height:1.15}
   .preview {width:76px; height:50px}
 }
+
+:root {color-scheme:light}
+.theme {display:inline-flex; position:relative; align-items:center}
+.theme svg {position:absolute; left:10px; pointer-events:none; color:var(--muted)}
+#theme {height:34px; font-size:13px; padding:0 6px 0 32px}
+#sources {min-width:0}
+#sources span {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.mast :is(.identity,#server,.theme) {flex-shrink:0}
+.search input {background:transparent}
+.search input::placeholder,#findField::placeholder {color:var(--muted); opacity:1}
+@media(max-width:500px) {
+  .mast {gap:8px}
+  .identity span {max-width:55px; line-height:1.15}
+  .theme svg {display:none}
+  #theme {padding-left:8px; font-size:12px}
+}
+@media(max-width:390px) {
+  #server {width:34px; height:34px; justify-content:center}
+  #server svg {display:block}
+  #server span {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap}
+}
+
+:root[data-theme=dark] {
+  color-scheme:dark; background:#10151c;
+  --ink:#edf2f8; --muted:#afbdcb; --line:#344150; --soft:#242f3d;
+  --accent:#ff9674; --surface:#19212b; --edge:#47596d;
+  --shadow:0 12px 36px #0006,0 2px 6px #0004;
+}
+[data-theme=dark] :is(button,select,summary,.search,.ordering),
+[data-theme=dark] #findField {background:var(--surface); border-color:var(--edge)}
+[data-theme=dark] :is(button:enabled,summary,select):hover {background:#293544; border-color:#71859b}
+[data-theme=dark] :focus-visible,[data-theme=dark] .search:focus-within {outline-color:var(--accent)}
+[data-theme=dark] :is(#totals,#server) {color:#c7d2df}
+[data-theme=dark] #server:hover {color:var(--accent)}
+[data-theme=dark] #totals span {border-color:var(--line)}
+[data-theme=dark] #sources.warn,[data-theme=dark] .warn {color:#ffad87}
+[data-theme=dark] #active {color:#291307}
+[data-theme=dark] .tools details[open] summary {border-color:var(--accent)}
+[data-theme=dark] :is(.menu,.catalog,dialog,td) {background:var(--surface)}
+[data-theme=dark] :is(td,th) {border-color:var(--line)}
+[data-theme=dark] th {color:#c7d2df; background:var(--soft)}
+[data-theme=dark] tr:is(:hover,:focus-within) td {background:#222e3b}
+[data-theme=dark] .badge {background:#2b3748; color:#c3d0df}
+[data-theme=dark] [data-format=MP4] {background:#1d3959; color:#a3ceff}
+[data-theme=dark] [data-format=MOV] {background:#392c54; color:#d6b8ff}
+[data-theme=dark] [data-format=WEBM] {background:#183e38; color:#90e2c8}
+[data-theme=dark] :is([data-format=MATROSKA],[data-format=MKV]) {background:#46321c; color:#ffcd8d}
+[data-theme=dark] .status {color:#ffbf8b}
+[data-theme=dark] .local {color:#79dcb7}
+[data-theme=dark] .online {color:#96cbff}
+[data-theme=dark] :is(.missing,.error) {color:#ff998b}
+[data-theme=dark] #versions {background:#10151c}
+[data-theme=dark] #versions button {color:var(--muted)}
+[data-theme=dark] #versions [aria-pressed=true] {color:var(--ink); background:#354458}
+[data-theme=dark] .notice {color:#ffd19c; background:#47321f}
