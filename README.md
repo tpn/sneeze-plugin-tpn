@@ -2,6 +2,13 @@
 
 Public Sneeze plugin package for `sneeze.tpn`.
 
+## Browse a video library
+
+Run `sne video-report --no-serve -o Movies.html /path/to/movies` for a
+standalone gallery, then open Movies.html. Keep Movies.sqlite3 beside it
+for incremental updates. See the [video report guide](VIDEO-REPORT.md)
+for HTTPS sharing, download controls and native Apple Photos support.
+
 ## Extract a video segment
 
 Use `sne extract-segment` (alias `sne es`) to cut a local video with FFmpeg.
