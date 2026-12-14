@@ -88,6 +88,12 @@ class VideoReport(InvariantAwareCommand):
         _help = "Processes for folder traversal (1-32, default 4)."
         _mandatory = False
 
+    class DownloadJobsArg(StringInvariant):
+        _arg = "--download-jobs"
+        _metavar = "N"
+        _help = "Concurrent approved cloud downloads (1-32, default 2)."
+        _mandatory = False
+
     class PublishArg(BoolInvariant):
         _arg = "--publish"
         _help = "Make the selected report available on the server."

@@ -20,6 +20,7 @@ class Settings:
     cloud: str = "ask"
     jobs: int = 2
     discovery_jobs: int = 4
+    download_jobs: int = 2
     probe_all: bool = False
     tls: bool = True
     host: str = "0.0.0.0"
@@ -86,6 +87,8 @@ def settings(options):
         raise ValueError("Use jobs in 1..32 and a port in 1..65535")
     if not 1 <= s.discovery_jobs <= 32:
         raise ValueError("Use --discovery-jobs in 1..32")
+    if not 1 <= s.download_jobs <= 32:
+        raise ValueError("Use --download-jobs in 1..32")
     if (
         not s.host.strip()
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", s.public_host)
