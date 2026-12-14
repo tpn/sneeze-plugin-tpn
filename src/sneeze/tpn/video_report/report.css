@@ -87,7 +87,13 @@ tr:hover td,tr:focus-within td {background:#fdf9f6}
 .preview span,figcaption {bottom:4px; right:4px; position:absolute; font-size:11px; padding:1px 4px; border-radius:4px; color:white; background:#10121acc}
 .filename {display:block; font-weight:620; font-size:14px; cursor:pointer; padding:0; height:auto; border:none; background:transparent!important}
 .filename:hover {color:var(--accent)}
-.name {width:clamp(155px,16vw,315px)}
+.filename-heading {position:relative}
+.filename-heading button {margin-right:14px}
+.filename-resize {position:absolute; inset:0 0 0 auto; width:16px; cursor:col-resize; touch-action:none; user-select:none}
+.filename-resize::after {content:""; position:absolute; inset:11px 5px; border-inline:2px solid currentColor; opacity:.48}
+.filename-resize:hover::after,.filename-resize:focus-visible::after,.filename-resize.dragging::after {opacity:1; color:var(--accent)}
+.filename-resize:focus-visible {outline-offset:-3px}
+.name {width:var(--filename-width,clamp(155px,16vw,315px))}
 .filename,.directory,.value {max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left}
 .value {max-width:230px}
 .directory {color:var(--muted); font-size:12px; margin-top:4px; unicode-bidi:plaintext}
