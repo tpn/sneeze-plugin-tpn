@@ -165,35 +165,53 @@ class Catalog:
             data.get("serverUrl", True)
         )
 
+    def _snapshot_digest(self):
+        with self.output.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
     def matches_snapshot(self, generation=None):
         saved = self.digest(generation)
-        if not saved or not self.output.is_file():
-            return False
-        with self.output.open("rb") as stream:
-            return saved == hashlib.file_digest(stream, "sha256").hexdigest()
+        return bool(
+            saved
+            and self.output.is_file()
+            and saved == self._snapshot_digest()
+        )
 
     def check_first_output(self):
-        if (
-            self.output.is_symlink()
-            or self.output.is_junction()
-            or (
-                self.output.exists()
-                and not self.matches_snapshot(self.pending)
-            )
-        ):
-            raise ValueError(
-                "Output exists and does not match the unfinished scan. "
-                "Move that file before using --resume."
-            )
+        """Return the digest actually verified on disk, or None if absent."""
+        if not self.output.is_symlink() and not self.output.is_junction():
+            if not self.output.exists():
+                return None
+            staged = self.digest(self.pending)
+            if staged and self.output.is_file():
+                actual = self._snapshot_digest()
+                previous = self.header(self.pending).get("previousDigest")
+                if actual in (staged, previous):
+                    return actual
+        raise ValueError(
+            "Output exists and does not match the unfinished scan. "
+            "Move that file before using --resume."
+        )
 
     def prepare_first_output(self, digest):
-        # An interruption after the rename but before publication leaves
-        # valid HTML. Record its identity before making the file visible.
-        self.check_first_output()
+        # The pending scan has no published header yet. Use it to preserve
+        # the verified file across a crash on either side of the rename.
+        # On repeated retries never carry forward an uninstalled candidate.
+        previous = self.check_first_output()
+        backup = encode({"previousDigest": previous}) if previous else None
         with self.db:
             self.db.execute(
-                "UPDATE scans SET digest=? WHERE generation=?",
-                (digest, self.pending),
+                "UPDATE scans SET digest=?,header=? WHERE generation=?",
+                (digest, backup, self.pending),
+            )
+
+    def finish_first_output(self):
+        """After replacement, only the newly installed HTML can resume."""
+        with self.db:
+            self.db.execute(
+                "UPDATE scans SET header=NULL WHERE generation=? "
+                "AND header IS NOT NULL",
+                (self.pending,),
             )
 
     def begin(self, sources, resume=False):

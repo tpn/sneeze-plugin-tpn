@@ -76,6 +76,8 @@ def save_report(cat, header, rows):
             if cat.active is None:
                 cat.prepare_first_output(digest.hexdigest())
             temp.replace(output)
+            if cat.active is None:
+                cat.finish_first_output()
         finally:
             fp.close()
             temp.unlink(missing_ok=True)
