@@ -233,23 +233,9 @@ def _file_passphrase(filename):
         ) from None
     if len(raw) > 8192:
         raise ValueError("TLS passphrase file exceeds 8 KiB")
-    # Windows PowerShell can write UTF-16LE with a BOM. Accept that and
-    # UTF-8 with or without a BOM, retaining meaningful spaces.
-    encoding = (
-        "utf-16"
-        if raw.startswith((b"\xff\xfe", b"\xfe\xff"))
-        else "utf-8-sig"
-    )
-    try:
-        text = raw.decode(encoding)
-    except UnicodeError:
-        raise ValueError(
-            "TLS passphrase file must use UTF-8 or BOM-marked UTF-16"
-        ) from None
-    text = text.removesuffix("\n").removesuffix("\r")
-    if not text or any(c in text for c in "\r\n\0"):
-        raise ValueError("TLS passphrase file must contain one nonempty line")
-    return text
+    from .passphrases import decode
+
+    return decode(path, raw)
 
 
 def _passphrase():

@@ -171,7 +171,7 @@ class VideoReport(InvariantAwareCommand):
 
     class TlsPassphraseFileArg(StringInvariant):
         _arg = "--tls-passphrase-file"
-        _help = "Read the TLS key passphrase from a single-line file."
+        _help = "Read a plaintext, GPG or DPAPI TLS passphrase file."
         _mandatory = False
 
     class ReportsDirArg(StringInvariant):
