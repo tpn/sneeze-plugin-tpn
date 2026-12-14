@@ -194,6 +194,23 @@ def previews(path, index, duration, tools):
     return frames
 
 
+def rotation_degrees(video):
+    value = next(
+        (
+            item["rotation"]
+            for item in video.get("side_data_list", [])
+            if "rotation" in item
+        ),
+        video.get("tags", {}).get("rotate", 0),
+    )
+    # FFprobe stream tags are strings, including negative angles.
+    try:
+        degrees = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return degrees if math.isfinite(degrees) else None
+
+
 def inspect_video(path, tools, info, *, previous=None):
     """Reuse completed stages of the same, still verified file revision."""
     old = previous or {}
@@ -269,14 +286,7 @@ def inspect_video(path, tools, info, *, previous=None):
             else None
         ),
         "modified": timestamp(info.st_mtime),
-        "rotation": next(
-            (
-                item["rotation"]
-                for item in video.get("side_data_list", [])
-                if "rotation" in item
-            ),
-            video.get("tags", {}).get("rotate", 0),
-        ),
+        "rotation": rotation_degrees(video),
         "audio": [
             s
             for s in data.get("streams", [])
@@ -291,7 +301,7 @@ def inspect_video(path, tools, info, *, previous=None):
     }
     if tools.exiftool and not extra:
         row["incomplete"] = True
-    if row["rotation"] in (90, -90, 270, -270):
+    if row["rotation"] is not None and row["rotation"] % 180 == 90:
         row.update(displayWidth=row["height"], displayHeight=row["width"])
     else:
         row.update(displayWidth=row["width"], displayHeight=row["height"])
