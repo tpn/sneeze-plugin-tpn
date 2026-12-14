@@ -288,12 +288,19 @@ def discover(
                     issues.extend(errors)
                     for row in rows:
                         accept(row)
-            else:
-                _walk(path, discovery_jobs, select, accept, issues, progress)
-        except BrokenProcessPool:
-            raise
         except _ERRORS as exc:
             issues.append(f"{root}: {exc}")
+            continue
+        if kind == "directory":
+            # The listing and metadata functions report individual path
+            # errors. Pool failures must not publish an incomplete scan.
+            try:
+                _walk(path, discovery_jobs, select, accept, issues, progress)
+            except (OSError, BrokenProcessPool) as exc:
+                raise RuntimeError(
+                    "Discovery failed. Retry with --resume and "
+                    f"--discovery-jobs 1. {exc}"
+                ) from exc
     return dict(sorted(found.items()))
 
 

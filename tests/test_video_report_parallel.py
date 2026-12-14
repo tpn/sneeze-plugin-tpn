@@ -144,3 +144,28 @@ def test_discovery_job_limits(tmp_path, monkeypatch):
     for count in (0, 33):
         with pytest.raises(ValueError, match="discovery-jobs"):
             settings.settings({"discovery_jobs": str(count)})
+
+
+@pytest.mark.parametrize("failure", ["construct", "submit"])
+def test_unavailable_workers_stop_before_publication(
+    tmp_path, monkeypatch, failure
+):
+    class Unavailable:
+        def __init__(self, **kwargs):
+            if failure == "construct":
+                raise PermissionError("no semaphores")
+
+        def submit(self, *args):
+            raise OSError("process limit")
+
+        def shutdown(self, **kwargs):
+            pass
+
+    root = tmp_path.resolve()
+    for name in ("a", "b"):
+        (root / name).mkdir()
+    monkeypatch.setattr(scan, "ProcessPoolExecutor", Unavailable)
+    with pytest.raises(RuntimeError, match="--resume.*--discovery-jobs 1"):
+        scan.discover(
+            [str(root)], root / "out.html", False, [], discovery_jobs=2
+        )
