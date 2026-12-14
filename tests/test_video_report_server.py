@@ -124,6 +124,72 @@ def test_conflicting_listener_blocks_publication(
     assert catalog.published(local_report.output) == before
 
 
+@pytest.mark.parametrize("legacy_pending", [False, True])
+def test_publish_retries_after_viewer_restart_without_scanning(
+    isolated, local_report, tmp_path, monkeypatch, legacy_pending
+):
+    local_report(tmp_path, no_serve=True)
+    output = local_report.output
+    saved = output.read_bytes()
+    before = catalog.published(output)
+    with catalog.writer(output) as cat:
+        if legacy_pending:
+            # Older versions copied the active rows before checking the
+            # listener, then left this checkpoint behind on failure.
+            cat.begin([])
+        pending = cat.pending
+
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail("Publishing a finished scan must not read media")
+
+    status = dict(phase="ready", bound=isolated.host, config="old-viewer")
+    monkeypatch.setattr(report, "scan", unexpected_scan)
+    monkeypatch.setattr(daemon, "_active", lambda _: True)
+    monkeypatch.setattr(daemon, "_state", lambda _: status)
+    monkeypatch.setattr(daemon, "_verify", lambda *_: None)
+    with pytest.raises(RuntimeError, match="(?s)--restart.*--publish"):
+        local_report(publish=True)
+    with catalog.writer(output) as cat:
+        assert cat.pending == pending
+    assert output.read_bytes() == saved
+    assert catalog.published(output) == before
+    assert registry.locate(before["id"]) is None
+
+    status["config"] = daemon._fingerprint(daemon._options(isolated))
+    local_report(publish=True)
+    with catalog.writer(output) as cat:
+        assert cat.pending is None and cat.matches_snapshot()
+    after = catalog.published(output)
+    assert after["rows"] == before["rows"]
+    assert after["roots"] == before["roots"]
+    assert after["serverUrl"] == server.origin(isolated)
+    assert registry.locate(before["id"]) == output
+
+
+@pytest.mark.parametrize("change", ["prune", "revision", "ignored"])
+def test_publish_preserves_changed_legacy_checkpoint(
+    local_report, tmp_path, change
+):
+    local_report(tmp_path, no_serve=True)
+    output = local_report.output
+    with catalog.writer(output) as cat:
+        cat.begin([])
+        if change == "prune":
+            cat.remove("movie")
+        elif change == "revision":
+            cat.put("movie", cat.load(cat.index()["movie"]), [])
+        else:
+            # This change is invisible to both cat.rows and cat.index.
+            cat.put("hidden", dict(name="._clip.mp4", status="ignored"), [])
+    database = catalog.database(output)
+    before = database.read_bytes(), output.read_bytes()
+    reports = registry.reports()
+    with pytest.raises(ValueError, match="(?s)--resume.*--publish"):
+        local_report(publish=True)
+    assert before == (database.read_bytes(), output.read_bytes())
+    assert registry.reports() == reports
+
+
 @pytest.mark.parametrize("protocol", [None, 2])
 def test_legacy_viewer_requires_restart_before_publication(
     isolated, local_report, tmp_path, monkeypatch, protocol
