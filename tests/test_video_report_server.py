@@ -124,11 +124,14 @@ def test_conflicting_listener_blocks_publication(
     assert catalog.published(local_report.output) == before
 
 
+@pytest.mark.parametrize("protocol", [None, 2])
 def test_legacy_viewer_requires_restart_before_publication(
-    isolated, local_report, tmp_path, monkeypatch
+    isolated, local_report, tmp_path, monkeypatch, protocol
 ):
-    # The previous worker hashed the same options without a protocol.
-    encoded = json.dumps(daemon._options(isolated), sort_keys=True).encode()
+    options = daemon._options(isolated)
+    if protocol is not None:
+        options = {"protocol": protocol, "options": options}
+    encoded = json.dumps(options, sort_keys=True).encode()
     status = dict(
         phase="ready",
         pid=1,

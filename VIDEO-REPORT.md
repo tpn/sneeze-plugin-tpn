@@ -325,6 +325,8 @@ The background process survives terminal closure on supported hosts.
 After a reboot, start it with `--serve` or scan again. If system login
 policies terminate detached jobs, use an appropriate user service.
 Restart after changing the listener, key, certificate or executable paths.
+After upgrading an older running viewer, use `sne vr --restart` before
+publishing so the viewer understands hidden Finder entries.
 
 ## Development checks
 

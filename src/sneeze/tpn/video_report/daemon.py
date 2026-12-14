@@ -32,8 +32,8 @@ from .server import ViewerServer, origin, tls_context
 from .settings import executable
 
 # Bump when an older worker cannot enforce the current publication rules.
-# Version 2 requires the registry's per-entry catalog hashes.
-VIEWER_PROTOCOL = 2
+# Version 3 excludes hidden Finder entries from reports and their hashes.
+VIEWER_PROTOCOL = 3
 
 
 def _runtime():
