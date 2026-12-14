@@ -9,10 +9,11 @@ import pytest
 from sneeze.tpn.video_report import cloud, daemon, passphrases
 
 
-def test_armored_passphrase_uses_stdin(monkeypatch, tmp_path):
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_armored_passphrase_uses_stdin(monkeypatch, tmp_path, encoding):
     path = tmp_path / "viewer.asc"
     raw = b"-----BEGIN PGP MESSAGE-----\nfixture"
-    path.write_bytes(raw)
+    path.write_bytes(("\r\n" + raw.decode("ascii")).encode(encoding))
     monkeypatch.setattr(passphrases, "executable", lambda name: name)
 
     def run(args, **kwargs):

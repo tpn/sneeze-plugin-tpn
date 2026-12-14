@@ -74,10 +74,7 @@ def _dpapi(text):
         ctypes.windll.kernel32.LocalFree(result.data)
 
 
-def decode(path, raw):
-    """Keep plaintext handling compatible with older PowerShell and UTF-8."""
-    if raw.startswith(b"-----BEGIN PGP MESSAGE-----"):
-        raw = _gpg(raw)
+def _text(raw):
     if len(raw) > 8192:
         raise ValueError("TLS passphrase file exceeds 8 KiB")
     encoding = (
@@ -86,11 +83,19 @@ def decode(path, raw):
         else "utf-8-sig"
     )
     try:
-        text = raw.decode(encoding)
+        return raw.decode(encoding)
     except UnicodeError:
         raise ValueError(
             "TLS passphrase file must use UTF-8 or BOM-marked UTF-16"
         ) from None
+
+
+def decode(path, raw):
+    """Detect armor after handling BOMs from PowerShell redirection."""
+    text = _text(raw)
+    armor = text.lstrip()
+    if armor.startswith("-----BEGIN PGP MESSAGE-----"):
+        text = _text(_gpg(armor.encode("utf-8")))
     text = text.removesuffix("\n").removesuffix("\r")
     if path.suffix.lower() == ".dpapi":
         text = _dpapi(text)
