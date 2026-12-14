@@ -120,6 +120,47 @@ def test_consent_for_each_timeline(
         assert bool(row.get("md5")) != current_local
 
 
+def test_approved_exports_overlap_in_private_directories(
+    monkeypatch, movie, helper, tmp_path
+):
+    both = threading.Barrier(2, timeout=5)
+    request = photos._request
+
+    def export(action, **fields):
+        if action == "export":
+            assert fields["download"]
+            both.wait()
+        return request(action, **fields)
+
+    def discover():
+        for ident in ("first", "second"):
+            yield dict(movie, status="online", edited=False, photoId=ident)
+
+    monkeypatch.setattr(catalog, "SNEEZE_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr(cloud, "protect", lambda: None)
+    monkeypatch.setattr(photos, "_request", export)
+    monkeypatch.setattr(photos, "authorized", lambda ids, *_: set(ids))
+    monkeypatch.setattr(photos, "discover", discover)
+    monkeypatch.setattr(
+        media.Tools, "find", lambda _: media.Tools("p", "f", None)
+    )
+    monkeypatch.setattr(
+        media, "inspect_video", lambda *a: dict(size=8, md5="ok")
+    )
+    options = Settings(cloud="download", jobs=1, download_jobs=2)
+    with catalog.writer(tmp_path / "view.html", create=True) as cat:
+        roots = cat.begin([scan.PHOTOS])
+        scan.scan(cat, roots, options, io.StringIO())
+        rows = list(cat.rows(cat.pending))
+    assert len(rows) == 2 and all(r["status"] == "local" for r in rows)
+    destinations = {
+        Path(url2pathname(urlparse(f["destination"]).path)).parent
+        for _, f in helper
+    }
+    assert len(destinations) == 2
+    assert not any(path.exists() for path in destinations)
+
+
 def test_cancellation_between_versions(monkeypatch, movie, helper):
     stop = threading.Event()
     calls = []

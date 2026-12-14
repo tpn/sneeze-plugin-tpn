@@ -303,11 +303,12 @@ def _export(row, version, folder, download):
     limit = shutil.disk_usage(folder).free
     known = row.get("originalSize") or 0
     if known > limit or limit == 0:
-        for item in _leases.values():
-            if not item.users:
-                item.invalid = True
-        _sweep()
-        limit = shutil.disk_usage(folder).free
+        with _LOCK:
+            for item in _leases.values():
+                if not item.users:
+                    item.invalid = True
+            _sweep()
+            limit = shutil.disk_usage(folder).free
     if limit <= 0 or (version == "original" and known > limit):
         raise OSError("Not enough free space for temporary Photos media")
     response = _request(
@@ -360,11 +361,19 @@ def open_media(row, version):
 
 
 def _inspect(row, version, tools, download):
-    with _LOCK, tempfile.TemporaryDirectory(dir=_workspace()) as temp:
-        cloud.check_cancelled()
-        path = _export(row, version, Path(temp), download)
-        cloud.check_cancelled()
-        video = media.inspect_video(path, tools, path.stat())
+    # Each scan export has its own directory. Only workspace setup and
+    # playback leases need the shared lock, not the PhotoKit request.
+    with _LOCK:
+        workspace = _workspace()
+    with tempfile.TemporaryDirectory(dir=workspace) as temp:
+        if download:
+            with cloud.work_slot(download=True):
+                path = _export(row, version, Path(temp), True)
+        with cloud.work_slot():
+            if not download:
+                path = _export(row, version, Path(temp), False)
+            cloud.check_cancelled()
+            video = media.inspect_video(path, tools, path.stat())
     if not video:
         raise OSError("Photos returned no video stream")
     # Keep resource metadata, omitting all paths and timestamps generated
