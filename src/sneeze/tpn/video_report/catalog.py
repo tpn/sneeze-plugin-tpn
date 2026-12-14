@@ -214,16 +214,39 @@ class Catalog:
                 (self.pending,),
             )
 
+    def _pending_sources(self):
+        if self.pending is None:
+            raise ValueError("No unfinished scan for this report")
+        return json.loads(
+            self.db.execute(
+                "SELECT sources FROM scans WHERE generation=?",
+                (self.pending,),
+            ).fetchone()[0]
+        )
+
+    def can_retry_publish(self):
+        """Only a publication or an unchanged legacy copy is retryable."""
+        if self.active is None or self.pending is None:
+            return False
+        saved = self._pending_sources()
+        if saved == {"action": "publish"}:
+            return True
+        if saved != []:
+            return False
+        # Older versions used [] for render, publish and prune. Each
+        # identity occurs once per generation, so an unchanged copy has
+        # exactly two of every entry, including ignored entries.
+        changed = self.db.execute(
+            "SELECT 1 FROM entries WHERE generation IN (?,?) "
+            "GROUP BY identity,id,revision,sources,status,size,md5,signature "
+            "HAVING count(*) != 2 LIMIT 1",
+            (self.active, self.pending),
+        ).fetchone()
+        return changed is None
+
     def begin(self, sources, resume=False):
         if resume:
-            if self.pending is None:
-                raise ValueError("No unfinished scan for this report")
-            return json.loads(
-                self.db.execute(
-                    "SELECT sources FROM scans WHERE generation=?",
-                    (self.pending,),
-                ).fetchone()[0]
-            )
+            return self._pending_sources()
         if self.pending is not None:
             raise ValueError("Unfinished scan. Use --resume to continue.")
         with self.db:

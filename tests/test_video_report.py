@@ -189,6 +189,48 @@ def test_overlaps_duplicates_moves_and_pruning(run, tmp_path, monkeypatch):
     assert a.is_file()
 
 
+@pytest.mark.parametrize("action", ["refresh", "prune_missing"])
+def test_publish_cannot_take_over_an_interrupted_operation(
+    run, tmp_path, monkeypatch, action
+):
+    movie = clip(tmp_path / "Movies")
+    run(movie.parent, no_serve=True)
+    if action == "prune_missing":
+        movie.unlink()
+        run(refresh=True)
+        assert run.read()["rows"][0]["status"] == "missing"
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda _: "yes")
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if action == "prune_missing":
+            patch.setattr(catalog.Catalog, "remove", interrupt)
+        else:
+            patch.setattr(report, "scan", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            run(**{action: True})
+    with catalog.writer(run.path) as cat:
+        # Neither operation had a chance to change the copied rows.
+        assert cat.pending is not None
+        assert list(cat.rows(cat.pending)) == list(cat.rows(cat.active))
+    database = catalog.database(run.path)
+    before = database.read_bytes(), run.path.read_bytes()
+    with pytest.raises(ValueError, match="(?s)--resume.*--publish"):
+        run(publish=True)
+    assert before == (database.read_bytes(), run.path.read_bytes())
+    assert not registry.reports()[0]["published"]
+
+
+@pytest.mark.parametrize("first", ["restart", "resume"])
+def test_publish_recovery_actions_must_be_run_in_order(first):
+    options = {first: True, "publish": True, "output": "My videos.html"}
+    with pytest.raises(ValueError, match=f"(?s)--{first}.*--publish"):
+        report.choose_action(options, False)
+
+
 def test_amend_refresh_and_inaccessible_root(run, tmp_path):
     a = clip(tmp_path / "one")
     b = clip(tmp_path / "two", data=b"other")

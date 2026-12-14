@@ -4,7 +4,7 @@ import hashlib
 import os
 import sys
 import tempfile
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from itertools import batched
@@ -93,9 +93,26 @@ def save_report(cat, header, rows):
     return digest.hexdigest()
 
 
+def _publish_hint(output, first):
+    target = f'-o "{output or "REPORT.html"}"'
+    step = "--restart" if first == "restart" else f"--resume {target}"
+    return (
+        "Keep the same --config, host, port and TLS options on both "
+        f"commands. Run sne video-report {step}, "
+        f"then sne video-report --publish {target}."
+    )
+
+
 def choose_action(options, inputs):
     selected = [name for name in ACTIONS if options.get(name)]
     if len(selected) > 1:
+        if len(selected) == 2 and "publish" in selected:
+            for first in ("resume", "restart"):
+                if first in selected:
+                    raise ValueError(
+                        "Choose one primary action. "
+                        + _publish_hint(options.get("output"), first)
+                    )
         raise ValueError("Choose one primary action")
     action = selected[0] if selected else ("create" if inputs else "list")
     if action in ("create", "amend"):
@@ -178,7 +195,7 @@ def _prune(cat, out):
         "y",
     ):
         return False
-    cat.begin([])
+    cat.begin({"action": "prune_missing"})
     hide_sidecars(cat)
     for row in missing:
         if confirmed_missing(row):
@@ -188,7 +205,7 @@ def _prune(cat, out):
 
 
 def _generate(
-    cat, action, inputs, s, options, out, err, shared, *, was_registered
+    cat, action, inputs, s, options, out, err, shared, *, was_registered, lock
 ):
     previous = cat.header()
     old_roots = previous.get("roots", [])
@@ -205,10 +222,35 @@ def _generate(
         if not _prune(cat, out):
             return None
     elif action in ("render", "publish"):
-        if not previous:
-            raise ValueError("No completed scan. Use --resume.")
-        cat.begin([])
-        if hide_sidecars(cat):
+        retrying = cat.pending is not None
+        if action == "publish":
+            if not previous or (
+                cat.pending is not None and not cat.can_retry_publish()
+            ):
+                raise ValueError(
+                    "Unfinished scan or prune. "
+                    + _publish_hint(cat.output, "resume")
+                )
+            # Validate the listener before creating a checkpoint. Keep the
+            # same lock through the catalog and registry commits.
+            try:
+                lock.enter_context(daemon.publication(s))
+            except RuntimeError as exc:
+                if "--restart" not in str(exc):
+                    raise
+                hint = _publish_hint(cat.output, "restart")
+                raise RuntimeError(f"{exc} {hint}") from exc
+            if cat.pending is None:
+                cat.begin({"action": "publish"})
+            else:
+                print("Retrying interrupted publication.", file=out)
+        else:
+            if not previous:
+                raise ValueError("No completed scan. Use --resume.")
+            cat.begin([])
+        # A prior attempt may have hidden sidecars without finishing
+        # the duplicate and move annotations.
+        if hide_sidecars(cat) or retrying:
             cat.annotate()
     else:
         if action == "refresh":
@@ -223,6 +265,10 @@ def _generate(
         saved = cat.begin(intent, resume=action == "resume")
         if isinstance(saved, list):
             saved = dict(intent, roots=saved)
+        elif saved in ({"action": "prune_missing"}, {"action": "publish"}):
+            # Resume preserves the current sharing decision. Only an
+            # explicit --publish may turn a private report into a shared one.
+            saved = intent
         roots = saved["roots"]
         root_types = saved.get("rootTypes", root_types)
         shared = shared and not saved["private"]
@@ -273,7 +319,8 @@ def _generate(
     # A running viewer can serve a new catalog immediately. Check its
     # settings before replacing either snapshot, even with --no-serve on
     # an already shared report. Do not hold the lock during a scan.
-    with daemon.publication(s) if shared else nullcontext():
+    late_guard = shared and action != "publish"
+    with daemon.publication(s) if late_guard else nullcontext():
         hashes = {"": catalog.fingerprint(header)} if shared else None
         if shared:
             rows = catalog.record_hashes(rows, hashes)
@@ -385,22 +432,25 @@ def execute(args, options, out, err):
                 raise ValueError("Cannot verify the catalog's HTML filename")
             print("Rebuilding missing or changed HTML from SQLite.", file=err)
         print(f"Catalog: {catalog.database(output)}", file=out, flush=True)
+        retry = "--publish" if action == "publish" else "--resume"
         print(
-            f'If interrupted: sne video-report --resume -o "{output}"',
+            f'If interrupted: sne video-report {retry} -o "{output}"',
             file=out,
             flush=True,
         )
-        item = _generate(
-            cat,
-            action,
-            roots,
-            s,
-            options,
-            out,
-            err,
-            shared,
-            was_registered=registered is not None,
-        )
+        with ExitStack() as lock:
+            item = _generate(
+                cat,
+                action,
+                roots,
+                s,
+                options,
+                out,
+                err,
+                shared,
+                was_registered=registered is not None,
+                lock=lock,
+            )
         if item is None:
             return
     if not item["published"]:

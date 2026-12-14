@@ -124,6 +124,106 @@ def test_conflicting_listener_blocks_publication(
     assert catalog.published(local_report.output) == before
 
 
+@pytest.mark.parametrize("legacy_pending", [False, True])
+def test_publish_retries_after_viewer_restart_without_scanning(
+    isolated, local_report, tmp_path, monkeypatch, legacy_pending
+):
+    local_report(tmp_path, no_serve=True)
+    output = local_report.output
+    saved = output.read_bytes()
+    before = catalog.published(output)
+    with catalog.writer(output) as cat:
+        if legacy_pending:
+            # Older versions copied the active rows before checking the
+            # listener, then left this checkpoint behind on failure.
+            cat.begin([])
+        pending = cat.pending
+
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail("Publishing a finished scan must not read media")
+
+    status = dict(phase="ready", bound=isolated.host, config="old-viewer")
+    monkeypatch.setattr(report, "scan", unexpected_scan)
+    monkeypatch.setattr(daemon, "_active", lambda _: True)
+    monkeypatch.setattr(daemon, "_state", lambda _: status)
+    monkeypatch.setattr(daemon, "_verify", lambda *_: None)
+    with pytest.raises(RuntimeError, match="(?s)--restart.*--publish") as err:
+        local_report(publish=True, host="127.0.0.1")
+    assert "same --config, host, port and TLS options" in str(err.value)
+    with catalog.writer(output) as cat:
+        assert cat.pending == pending
+    assert output.read_bytes() == saved
+    assert catalog.published(output) == before
+    assert registry.locate(before["id"]) is None
+
+    status["config"] = daemon._fingerprint(daemon._options(isolated))
+    local_report(publish=True)
+    with catalog.writer(output) as cat:
+        assert cat.pending is None and cat.matches_snapshot()
+    after = catalog.published(output)
+    assert after["rows"] == before["rows"]
+    assert after["roots"] == before["roots"]
+    assert after["serverUrl"] == server.origin(isolated)
+    assert registry.locate(before["id"]) == output
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_interrupted_publish_can_resume_privately_or_reannotate(
+    local_report, tmp_path, monkeypatch, retry
+):
+    local_report(tmp_path, no_serve=True)
+    output = local_report.output
+    with catalog.writer(output) as cat:
+        cat.begin([])
+        original = dict(name="movie.mp4", status="local", md5="x", size=1)
+        cat.put("movie", original.copy(), [])
+        cat.put("._movie.mp4", dict(original, name="._movie.mp4"), [])
+        cat.annotate()
+        cat.publish(cat.header(), cat.digest())
+    with monkeypatch.context() as patch:
+
+        def interrupt(*args):
+            raise KeyboardInterrupt
+
+        patch.setattr(catalog.Catalog, "annotate", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            local_report(publish=True)
+    assert not registry.reports()[0]["published"]
+    if retry:
+        local_report(publish=True)
+    else:
+        local_report(resume=True, no_serve=True)
+    with catalog.writer(output) as cat:
+        assert cat.pending is None
+        (row,) = cat.rows(cat.active)
+        assert not row.get("duplicate")
+    assert bool(registry.reports()[0]["published"]) is retry
+
+
+@pytest.mark.parametrize("change", ["prune", "revision", "ignored"])
+def test_publish_preserves_changed_legacy_checkpoint(
+    local_report, tmp_path, change
+):
+    local_report(tmp_path, no_serve=True)
+    output = local_report.output
+    with catalog.writer(output) as cat:
+        cat.begin([])
+        if change == "prune":
+            cat.remove("movie")
+        elif change == "revision":
+            cat.put("movie", cat.load(cat.index()["movie"]), [])
+        else:
+            # This change is invisible to both cat.rows and cat.index.
+            cat.put("hidden", dict(name="._clip.mp4", status="ignored"), [])
+    database = catalog.database(output)
+    before = database.read_bytes(), output.read_bytes()
+    reports = registry.reports()
+    with pytest.raises(ValueError, match="(?s)--resume.*--publish"):
+        local_report(publish=True)
+    assert before == (database.read_bytes(), output.read_bytes())
+    assert registry.reports() == reports
+
+
 @pytest.mark.parametrize("protocol", [None, 2])
 def test_legacy_viewer_requires_restart_before_publication(
     isolated, local_report, tmp_path, monkeypatch, protocol
@@ -701,6 +801,20 @@ def test_tls_unlock_and_hostname(encrypted_viewer, monkeypatch):
         )
         assert control("serve", tls) == server.origin(tls)
         assert request(tls)[0] == 200
+        # A raw EOF on a close-delimited response fails strict TLS clients.
+        ctx = ssl.create_default_context(cafile=tls.cert)
+        with (
+            socket.create_connection((tls.host, tls.port), timeout=5) as raw,
+            ctx.wrap_socket(
+                raw,
+                server_hostname=tls.public_host,
+                suppress_ragged_eofs=False,
+            ) as stream,
+        ):
+            host = f"{tls.public_host}:{tls.port}"
+            stream.sendall(f"GET / HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
+            response = b"".join(iter(lambda: stream.recv(4096), b""))
+            assert b"Media Viewer" in response
         for item in daemon._runtime().iterdir():
             if item.name.startswith("state"):
                 assert b"temporary-test-only" not in item.read_bytes()
