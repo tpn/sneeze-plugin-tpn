@@ -65,14 +65,38 @@
     </label>
     <details id="filters">
       <summary><svg><use href="#filter"/></svg>Filters<span id="active" hidden></span></summary>
-      <div class="menu">
-        <label>Source<select id="source"><option value="">All sources</option></select></label>
-        <label>Availability<select id="status"><option value="">All statuses</option></select></label>
-        <label>Format<select id="format"><option value="">All formats</option></select></label>
-        <label>Video encoding<select id="codec"><option value="">All encodings</option></select></label>
-        <label class="tick"><input id="duplicate" type="checkbox">Possible duplicates</label>
-        <label class="tick"><input id="errors" type="checkbox">Errors and warnings</label>
-        <button id="clear">Reset filters</button>
+      <div class="menu filter-menu">
+        <div class="filter-body">
+          <section class="folder-pane" aria-labelledby="folderHeading">
+            <h2 id="folderHeading">Folders</h2>
+            <div id="folderBrowser"></div>
+          </section>
+          <div class="filter-options">
+            <div class="resolution-field">
+              <label for="resolution">Resolution</label>
+              <div>
+                <select id="resolutionMatch" aria-label="Resolution comparison">
+                  <option value="is">Is</option>
+                  <option value="max">At most</option>
+                  <option value="min">At least</option>
+                </select>
+                <select id="resolution"><option value="">All resolutions</option></select>
+              </div>
+            </div>
+            <label>Orientation<select id="orientation"><option value="">Any shape</option></select></label>
+            <label>Availability<select id="status"><option value="">All statuses</option></select></label>
+            <label class="source-field">Source<select id="source"><option value="">All sources</option></select></label>
+            <label>Format<select id="format"><option value="">All formats</option></select></label>
+            <label>Video encoding<select id="codec"><option value="">All encodings</option></select></label>
+            <label class="tick"><input id="duplicate" type="checkbox">Possible duplicates</label>
+            <label class="tick"><input id="errors" type="checkbox">Errors and warnings</label>
+          </div>
+        </div>
+        <div class="filter-actions">
+          <button id="clear">Reset filters</button>
+          <span id="matches" role="status"></span>
+          <button id="filterDone">Done</button>
+        </div>
       </div>
     </details>
     <div class="ordering">
@@ -89,6 +113,7 @@
       </div>
     </details>
   </section>
+  <div id="applied" aria-label="Applied filters" hidden></div>
   <div class="catalog">
     <div class="scroller">
       <table aria-label="Indexed videos"><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table>
@@ -96,7 +121,8 @@
     <div id="empty" hidden><p></p><button id="reset">Clear search and filters</button></div>
     <footer>
       <span id="count" role="status"></span>
-      <label>Rows <select id="limit" aria-label="Rows per page"><option>10</option><option selected>25</option><option>50</option><option>100</option></select></label>
+      <label>Rows <select id="limit" aria-label="Rows per page"><option>10</option><option selected>25</option><option>50</option><option>100</option>
+        <option>200</option><option>250</option><option>500</option><option>750</option><option>1000</option></select></label>
       <button id="before" aria-label="Previous page"><svg><use href="#prev"/></svg></button>
       <button id="after" aria-label="Next page"><svg><use href="#next"/></svg></button>
     </footer>
