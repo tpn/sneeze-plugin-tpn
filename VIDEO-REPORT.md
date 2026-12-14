@@ -28,6 +28,20 @@ HTTPS first. Even if startup fails, the report remains registered for the
 next successful start. Use `--unpublish` to withdraw it. When updating an
 already shared report, `--no-serve` skips startup and keeps its sharing state.
 
+### Local Linux folders
+
+With Python 3.12+, Sneeze, the plugin, FFmpeg and FFprobe installed, run
+
+```sh
+sne vr --no-serve --discovery-jobs 4 --jobs 2 -o "$HOME/Movies.html" /srv/videos
+sne vr --no-serve --refresh -o "$HOME/Movies.html"
+```
+
+Open the HTML on the scanning host or publish the report to the shared
+viewer for other devices. No cloud client or Photos helper is required.
+The scanner treats Linux files as local. A remote mount or sync client can
+still make network requests as a side effect of reading files.
+
 ### Windows with Mamba
 
 Start PowerShell with Mamba initialized and regular Git checkouts in
@@ -67,10 +81,13 @@ completed work and a percentage. Redirecting output gives plain log lines.
 - `--discovery-jobs` sets the maximum number of directory and metadata
   worker processes. It defaults to 4. Large folders are split into batches.
   Use 1 to avoid worker startup for small or fast local scans.
+- `--download-jobs` limits simultaneous approved OneDrive, iCloud Drive and
+  Apple Photos downloads across the scan. It defaults to 2. Set it to 1
+  for serial transfers. This option does not authorize downloads.
 - `--jobs` sets concurrent media processing jobs, including thumbnails and
-  checksums. It defaults to 2. Both settings accept 1 through 32. Start
+  checksums. It defaults to 2. All three limits accept 1 through 32. Start
   small on spinning disks and shared storage to limit contention.
-- To change either setting after an interruption, use the same flags with
+- To change any limit after an interruption, use the same flags with
   `--resume -o Movies.html`. Omit input folders when resuming or refreshing.
 
 ## Browse and play
@@ -176,12 +193,12 @@ only after an interruption. Repeat the download permission when resuming.
 
 ```powershell
 $out = "$HOME\Personal-OneDrive.html"
-sne vr --no-serve --cloud download --discovery-jobs 4 --jobs 2 -o $out "$HOME\OneDrive"
-sne vr --no-serve --resume --cloud download --discovery-jobs 4 --jobs 2 -o $out
+sne vr --no-serve --cloud download --discovery-jobs 4 --download-jobs 3 --jobs 2 -o $out "$HOME\OneDrive"
+sne vr --no-serve --resume --cloud download --discovery-jobs 4 --download-jobs 3 --jobs 2 -o $out
 ```
 
-Download requests run one at a time. The worker settings control discovery
-and media processing. Use `--probe-all` only if you also want to examine
+Transfers can overlap checksums and preview generation. Providers may
+throttle transfers. Use `--probe-all` only if you also want to examine
 unrecognized file types, which can download unrelated files.
 
 Windows uses Cloud Files state and hydration where supported. On macOS
@@ -220,8 +237,9 @@ The current edit determines the default duration, previews and playback.
 Use Original to inspect the entire recording, including trimmed footage.
 The labeled original MD5 comes from the original video resource. An
 unavailable edit never silently switches to the original. Both versions
-play only through the Mac server. Temporary exports need free disk space,
-are reused for seeks and expire after idle time. The server rechecks
+play only through the Mac server. Temporary exports share available disk space,
+so leave room for simultaneous downloads and processing. The viewer reuses
+exports for seeks and releases them after idle time. The server rechecks
 access. Refresh saved HTML after a permission or visibility change.
 Copies of older standalone snapshots can still contain cached images.
 
@@ -249,6 +267,7 @@ key = "~/example/server.key"
 cloud = "ask"
 jobs = 2
 discovery_jobs = 4
+download_jobs = 2
 probe_all = false
 ffprobe = "ffprobe"
 ffmpeg = "ffmpeg"
