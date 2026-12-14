@@ -49,6 +49,30 @@ Check that both programs print their versions and Sneeze lists the report
 options. To try a private scan, substitute your own folder in
 `sne video-report --no-serve "D:\My Videos"`.
 
+## Scan progress and concurrency
+
+A folder or file argument starts a new scan. Omit `--serve` when passing
+inputs. With no action flag, a new scan starts or reuses the shared viewer.
+For a private scan with explicit concurrency settings, run
+
+```powershell
+sne video-report --no-serve --discovery-jobs 4 --jobs 2 "D:\My Videos"
+```
+
+Discovery counts folders, files and unique candidates while it walks the
+tree. It shows elapsed time without a percentage because the total is
+unknown. After discovery and any download prompt, the processing bar shows
+completed work and a percentage. Redirecting output gives plain log lines.
+
+- `--discovery-jobs` sets the maximum number of directory and metadata
+  worker processes. It defaults to 4. Large folders are split into batches.
+  Use 1 to avoid worker startup for small or fast local scans.
+- `--jobs` sets concurrent media processing jobs, including thumbnails and
+  checksums. It defaults to 2. Both settings accept 1 through 32. Start
+  small on spinning disks and shared storage to limit contention.
+- To change either setting after an interruption, use the same flags with
+  `--resume -o Movies.html`. Omit input folders when resuming or refreshing.
+
 ## Browse and play
 
 Open the HTML directly for previews and ordinary file playback on the
@@ -84,6 +108,7 @@ Directory links and Photos package internals are skipped.
 | `sne video-report --refresh --force -o Movies.html` | Recompute accessible media subject to the download policy. |
 | `sne video-report --resume -o Movies.html` | Continue an interrupted scan and reassess cloud consent. |
 | `sne video-report --render -o Movies.html` | Regenerate HTML from SQLite without rereading movies. |
+| `sne video-report --forget -o Movies.html` | Unregister a report without deleting files, even if the drive is offline. |
 | `sne video-report --prune-missing -o Movies.html` | Recheck missing paths and confirm before removing their catalog entries. |
 | `sne video-report` | List reports, sharing state and server status. |
 
@@ -110,6 +135,12 @@ use `--resume`. The server reads the last committed revision. If the
 database is lost, restore it from backup or scan again into a new pair.
 The standalone snapshot cannot authorize the server to read paths.
 A schema mismatch stops writes. Preserve a backup before any migration.
+
+To move a pair, keep both filenames, run `--forget -o OLD/Movies.html`
+for the old path and `--render -o NEW/Movies.html` for the new one. This
+registers it privately. Use `--publish` to share it again. Refresh skips
+roots whose type changed, such as a file replaced by a folder.
+Use `--amend` with that source to explicitly accept the change.
 
 ## Cloud files
 
@@ -190,6 +221,7 @@ cert = "~/example/chain.pem"
 key = "~/example/server.key"
 cloud = "ask"
 jobs = 2
+discovery_jobs = 4
 probe_all = false
 ffprobe = "ffprobe"
 ffmpeg = "ffmpeg"
@@ -236,6 +268,11 @@ Use the registered HTML path to unpublish even during a scan or while
 the drive is offline. Withdrawal blocks new requests and survives
 refreshes and restarts. Saved copies and bytes already delivered remain
 available to their recipients.
+
+The private server index records hashes of published metadata and video
+entries. The server rejects changed or unverified records. After upgrading
+from a version that predates these hashes, check the report and run
+`sne video-report --publish -o Movies.html` to publish it again.
 
 The background process survives terminal closure on supported hosts.
 After a reboot, start it with `--serve` or scan again. If system login
