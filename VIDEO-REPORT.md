@@ -201,6 +201,11 @@ Transfers can overlap checksums and preview generation. Providers may
 throttle transfers. Use `--probe-all` only if you also want to examine
 unrecognized file types, which can download unrelated files.
 
+OneDrive and iCloud Drive have a five-minute timeout per file. If large
+files time out on a busy link, try `--download-jobs 1`. On a completed scan,
+use `--refresh --cloud download --download-jobs 1` with the existing output
+path to retry failed transfers and reuse unchanged results.
+
 Windows uses Cloud Files state and hydration where supported. On macOS
 the scanner guards dataless files and checks iCloud availability. Some
 providers require a manual local download and refresh. Linux mounts and
