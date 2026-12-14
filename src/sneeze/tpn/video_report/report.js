@@ -349,6 +349,7 @@
   // such as 1920 × 800 in the corresponding standard video family.
   const widescreen = new Map([[1280, 720], [1920, 1080], [2048, 1080],
     [2560, 1440], [3840, 2160], [4096, 2160], [7680, 4320], [8192, 4320]]);
+  const standardLines = new Set([480, 576, ...widescreen.values()]);
   function dimensions(row) {
     let { displayWidth: w, displayHeight: h } = row;
     if (!(w > 0 && h > 0)) {
@@ -359,7 +360,9 @@
     if (!(w > 0 && h > 0)) return { lines: null, shape: null };
     const long = Math.max(w, h), short = Math.min(w, h);
     const standard = widescreen.get(long);
-    const lines = standard && long / short <= 2.6 ? Math.max(short, standard) : short;
+    // An actual standard height wins, e.g. 2560 × 1080 is ultrawide 1080p.
+    const crop = standard && short < standard && !standardLines.has(short) && long / short <= 2.6;
+    const lines = crop ? standard : short;
     return { lines, shape: w === h ? 'Square' : w > h ? 'Landscape' : 'Portrait' };
   }
   const sizes = new Map(rows.map(row => [row, dimensions(row)]));
@@ -1043,6 +1046,7 @@
   };
   details.onclose = () => {
     stop();
+    hidePeek();
     const targetPage = Math.floor(index / limit());
     if (page !== targetPage) {
       page = targetPage;

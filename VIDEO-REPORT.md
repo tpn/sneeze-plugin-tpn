@@ -107,9 +107,10 @@ playback, Apple Photos, or a blocked local file, open the served report.
 - For upscaling candidates, choose **Resolution → At most → 720p**.
   Select **Landscape** if you want horizontal clips. **Is** matches a single
   resolution and **At least** includes higher resolutions. Rotated clips
-  use their displayed orientation. Resolution uses the shorter edge, grouping
-  common widescreen crops such as 1920 × 800 with 1080p. 4K includes UHD and
-  DCI 2160p. Unknown sizes have their own option and never match a range.
+  use their displayed orientation. A standard short edge takes priority, so
+  2560 × 1080 counts as 1080p. Widescreen crops such as 1920 × 800 also
+  appear under 1080p. 4K includes UHD and DCI 2160p. Unknown sizes have
+  their own option and never match a range.
 - **Done** closes the panel. Remove an individual filter above the table or
   choose **Reset filters** to keep just the text search. Set **Rows** below
   the table to show up to 1,000 matches per page.

@@ -88,6 +88,7 @@ test('resolution includes portrait, rotated, scope, DCI and unknown dimensions',
     { ...movie(10), displayWidth: 2160, displayHeight: 3840 },
     movie(11, 1920, 800), movie(12, 4096, 2160),
     { ...movie(13, null, null), status: 'unavailable' },
+    movie(14, 2560, 1080),
   ];
   const page = await viewer(t, rows);
   await page.click('#filters summary');
@@ -95,7 +96,7 @@ test('resolution includes portrait, rotated, scope, DCI and unknown dimensions',
   assert.equal(await resolution.evaluate(el => el.multiple), false);
   const values = await options(resolution);
   for (const [value, ids] of [
-    ['480p', [0, 1]], ['720p', [2, 3, 9]], ['1080p', [4, 5, 8, 11]],
+    ['480p', [0, 1]], ['720p', [2, 3, 9]], ['1080p', [4, 5, 8, 11, 14]],
     ['4K', [6, 7, 10, 12]], ['unknown', [13]],
   ]) {
     assert.ok(values.includes(value), value);

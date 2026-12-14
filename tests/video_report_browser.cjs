@@ -186,6 +186,21 @@ test('double-click fits the longest filtered filename even on a later page', asy
   assert.deepEqual(requests, []);
 });
 
+test('returning from a thumbnail closes the hover strip without rebuilding the page', async t => {
+  const { page } = await viewer(t, rows(2));
+  const result = await page.evaluate(async () => {
+    const thumbnail = document.querySelector('.preview');
+    const dialog = document.getElementById('details');
+    const done = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    thumbnail.focus();
+    thumbnail.click();
+    dialog.close();
+    await done;
+    return { same: thumbnail.isConnected, hidden: document.getElementById('peek').hidden };
+  });
+  assert.deepEqual(result, { same: true, hidden: true });
+});
+
 test('full filtered order drives paging, arrows, hover, cues and Escape focus', async t => {
   const data = rows(113);
   for (const row of data.slice(0, 102)) row.source = '/Other';
