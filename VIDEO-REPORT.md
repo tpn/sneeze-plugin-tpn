@@ -28,6 +28,27 @@ HTTPS first. Even if startup fails, the report remains registered for the
 next successful start. Use `--unpublish` to withdraw it. When updating an
 already shared report, `--no-serve` skips startup and keeps its sharing state.
 
+### Windows with Mamba
+
+Start PowerShell with Mamba initialized and regular Git checkouts in
+`C:\src\sneeze` and `C:\src\sneeze-plugin-tpn`. Create the environment and
+install the packages once. In each new shell, repeat the `mamba activate`
+and `$env:Path` lines before running Sneeze.
+
+```powershell
+mamba create -p C:\src\.envs\sneeze-video-report -c conda-forge python=3.12 pip mamba
+mamba activate C:\src\.envs\sneeze-video-report
+pip install -e C:\src\sneeze -e C:\src\sneeze-plugin-tpn ffmpeg-binaries==1.1.0
+$env:Path = "$env:CONDA_PREFIX\Lib\site-packages\ffmpeg\binaries\bin;$env:Path"
+ffmpeg -version
+ffprobe -version
+sne video-report --help
+```
+
+Check that both programs print their versions and Sneeze lists the report
+options. To try a private scan, substitute your own folder in
+`sne video-report --no-serve "D:\My Videos"`.
+
 ## Browse and play
 
 Open the HTML directly for previews and ordinary file playback on the
@@ -71,11 +92,19 @@ checks file identity, size, modification time and the extraction recipe.
 Use force after changes that preserve these attributes. The first scan
 reads each selected video in full for MD5. Equal sizes and MD5 values
 suggest duplicates or a possible move. They never cause source deletion.
-Missing files keep their last metadata and previews. An inaccessible
-parent is not proof of deletion. Individual errors appear in the report.
+If a changed file fails inspection or its download is skipped, the report
+can retain cached previews but leaves the new checksum unknown.
 
-Keep the HTML and its sibling SQLite file together. Back up both with
-the writer idle. If HTML is lost or damaged, use `--render`. If a scan
+Missing files keep their last metadata and previews. Pruning requires a
+successful check of the same parent directory on the same volume. A
+disconnected drive or a replacement directory leaves the entry unavailable.
+For older catalogs, refresh with the original drive mounted to record
+parent identities for files still present. Entries without a recorded
+parent identity remain protected from pruning.
+
+Keep the HTML and its sibling SQLite file together under their original
+names, including the HTML extension. Back up both while the scanner is
+idle. If HTML is lost or damaged, use `--render`. If a scan
 stopped between writing the HTML and publishing the database revision,
 use `--resume`. The server reads the last committed revision. If the
 database is lost, restore it from backup or scan again into a new pair.
@@ -88,9 +117,14 @@ Discovery checks OneDrive and supported iCloud placeholders before
 reading video bytes. The default `--cloud ask` collects one decision
 for the scan. Unknown sizes are counted separately. Declining or running
 without a terminal keeps deferred entries with available metadata.
+For Apple Photos, the prompt counts the edit and original separately.
+Declining still lets the scanner inspect a locally available version.
+Approval covers only versions that needed a download at discovery. If a
+local version becomes cloud-only mid-scan, use `--refresh` to retry.
 Use `--cloud skip` to suppress downloads or `--cloud download` to allow
-them explicitly for that invocation. A provider may retain downloaded
-bytes. The scanner never pins, unpins or forces eviction.
+them explicitly for that invocation. Ctrl+C cancels queued work. A provider
+may finish a transfer already in progress or retain downloaded bytes.
+The scanner never pins, unpins or forces eviction.
 
 Windows uses Cloud Files state and hydration where supported. On macOS
 the scanner guards dataless files and checks iCloud availability. Some
@@ -172,7 +206,8 @@ For example, set `SNE_VIDEO_REPORT_PORT=8443` or pass `--port 8443`.
   The host index is in the sibling directory above reports. Use the
   same account, data and run directories for lifecycle commands.
 - `jobs` accepts 1–32. `--probe-all` tries unfamiliar file types too.
-  `--no-probe-all` overrides a configured true setting.
+  `--no-probe-all` overrides a configured true setting. A normal refresh
+  still revisits indexed movies with unfamiliar extensions.
 - `exiftool` accepts `auto`, `off`, or a path. Use explicit native paths
   when SSH sessions have a different PATH.
 - A fresh start prompts in the terminal for an encrypted key. Never put
@@ -197,8 +232,10 @@ sne video-report --stop
 The picker is at the root URL. Each published report has its own
 `/reports/<id>/` URL. New reports appear without a restart. A stale
 media URL can fail after a file changes. Reopen the current report.
-Unpublishing blocks new requests and survives refreshes and restarts.
-It cannot recall saved copies or bytes already delivered.
+Use the registered HTML path to unpublish even during a scan or while
+the drive is offline. Withdrawal blocks new requests and survives
+refreshes and restarts. Saved copies and bytes already delivered remain
+available to their recipients.
 
 The background process survives terminal closure on supported hosts.
 After a reboot, start it with `--serve` or scan again. If system login
