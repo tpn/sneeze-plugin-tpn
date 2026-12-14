@@ -8,6 +8,7 @@ import sys
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 
 from sneeze.config import SNEEZE_RUN_DIR
@@ -56,12 +57,20 @@ def database(output):
     return output.with_suffix(".sqlite3")
 
 
+def _sqlite_uri(path, mode):
+    # SQLite rejects a UNC server as a URI authority. Use an empty
+    # authority and keep both leading slashes in the path component.
+    if path.as_posix().startswith("//"):
+        return "file://" + quote(path.as_posix()) + "?mode=" + mode
+    return path.as_uri() + "?mode=" + mode
+
+
 def _connect(output, readonly=False):
     path = database(output).absolute()
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Expected a local SQLite catalog at {path}")
     mode = "ro" if readonly else "rw"
-    db = sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)
+    db = sqlite3.connect(_sqlite_uri(path, mode), uri=True)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA trusted_schema=OFF")
     if db.execute("PRAGMA user_version").fetchone()[0] != 1:

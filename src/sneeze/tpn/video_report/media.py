@@ -277,7 +277,11 @@ def inspect_video(path, tools, info, *, previous=None):
             ),
             video.get("tags", {}).get("rotate", 0),
         ),
-        "audio": [s for s in data["streams"] if s["codec_type"] == "audio"],
+        "audio": [
+            s
+            for s in data.get("streams", [])
+            if s.get("codec_type") == "audio"
+        ],
         "md5": old.get("md5") or checksum(path),
         "frames": frames,
         "probe": data,
