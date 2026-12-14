@@ -123,6 +123,29 @@ def test_icloud_uses_logical_finder_prefix(tmp_path, monkeypatch):
     assert scan.finder_sidecar(tmp_path / ".._draft.mov.icloud")
 
 
+@pytest.mark.parametrize("stub_first", [True, False])
+def test_icloud_prefers_real_entry_when_stub_remains(
+    tmp_path, monkeypatch, stub_first
+):
+    movie = clip(tmp_path, "_clip.mov")
+    stub = clip(tmp_path, "._clip.mov.icloud")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        cloud,
+        "describe",
+        lambda p, _: ("iCloud", "online" if p == stub else "local"),
+    )
+    paths = [stub, movie] if stub_first else [movie, stub]
+    roots = list(map(str, paths))
+    issues = []
+    found = scan.discover(roots, tmp_path / "out.html", False, issues)
+    assert not issues
+    (item,) = found.values()
+    assert item["members"] == set(roots)
+    assert item["row"]["status"] == "local"
+    assert item["row"]["size"] == movie.stat().st_size
+
+
 def test_ignored_movie_keeps_its_cached_payload(run, tmp_path, monkeypatch):
     movie = clip(tmp_path / "Videos", "._interview.mp4")
     with monkeypatch.context() as old:

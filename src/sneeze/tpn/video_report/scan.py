@@ -116,10 +116,10 @@ def infer_root_types(cat, roots, root_types):
     ):
         for root in unknown.intersection(json.loads(sources)):
             path = Path(root)
-            if key == identity(cloud.logical_path(path)):
+            if key in (identity(path), identity(cloud.logical_path(path))):
                 # A direct match takes precedence over any descendants.
                 root_types[root] = "file"
-            elif Path(key).is_relative_to(path):
+            elif path in Path(key).parents:
                 root_types.setdefault(root, "directory")
 
 
@@ -280,8 +280,13 @@ def discover(
         key = identity(row["path"])
         explicit = cloud.logical_path(Path(root)) == Path(row["path"])
         if key in found:
-            found[key]["members"].add(root)
-            found[key]["explicit"] |= explicit
+            item = found[key]
+            item["members"].add(root)
+            item["explicit"] |= explicit
+            # Legacy iCloud stubs have no size and share the real file's
+            # identity. Prefer the actual entry regardless of batch order.
+            if item["row"]["size"] is None and row["size"] is not None:
+                item["row"] = dict(row, source=item["row"]["source"])
             return
         row["source"] = root
         found[key] = dict(row=row, members={root}, explicit=explicit)
