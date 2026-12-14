@@ -314,9 +314,26 @@ sne vr --serve --tls-passphrase-file "$HOME\.config\sneeze\viewer.pass"
 Alternatively, set `tls_passphrase_file = "~/.config/sneeze/viewer.pass"`
 in the private TOML file or set `SNE_VIDEO_REPORT_TLS_PASSPHRASE_FILE`.
 Only supply the path. Use an absolute path or `~` to avoid depending on
-the working directory. The file holds the plaintext passphrase on a
+the working directory. A plain file holds the passphrase on a
 single line. Use UTF-8 or UTF-16 with a byte order mark. A final newline
 is optional. Leading and trailing spaces are significant.
+
+The viewer also accepts these protected formats.
+
+- An ASCII-armored OpenPGP message containing the single line. Install
+  GnuPG and make sure the current user's GPG agent can decrypt the file
+  noninteractively. A locked agent fails without opening a prompt.
+- On Windows, a `.dpapi` file created with PowerShell's
+  `ConvertFrom-SecureString` under the same account on the same computer.
+  Use the default protection without an explicit AES key.
+
+```powershell
+$path = Join-Path $HOME '.config\sneeze\viewer.dpapi'
+New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+Read-Host 'TLS key passphrase' -AsSecureString |
+    ConvertFrom-SecureString | Set-Content -Encoding ascii $path
+sne vr --serve --tls-passphrase-file $path
+```
 
 Keep the file outside scan folders and source control. Restrict access
 to your account. Anyone who can read both this file and the encrypted
@@ -333,6 +350,19 @@ sne video-report --restart
 sne video-report --unpublish -o Movies.html
 sne video-report --stop
 ```
+
+If publishing stops because the viewer has incompatible settings, restart
+it first. Run these as separate commands.
+
+```sh
+sne vr --restart
+sne vr --publish -o Movies.html
+```
+
+Retry an interrupted publication with the same `--publish` command. It
+reuses cached data. For an unfinished scan, first run `--resume -o Movies.html`
+with the intended cloud policy. If publication succeeded and only server
+startup failed, use `sne vr --serve`.
 
 The picker is at the root URL. Each published report has its own
 `/reports/<id>/` URL. New reports appear without a restart. A stale
