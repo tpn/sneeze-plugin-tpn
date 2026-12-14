@@ -237,7 +237,9 @@ The current edit determines the default duration, previews and playback.
 Use Original to inspect the entire recording, including trimmed footage.
 The labeled original MD5 comes from the original video resource. An
 unavailable edit never silently switches to the original. Both versions
-play only through the Mac server. Temporary exports share available disk space,
+play only through the Mac server. The scanner reserves space for known
+export sizes and waits for other temporary exports to be removed when
+needed. Photos may not report the size of a remote version in advance,
 so leave room for simultaneous downloads and processing. The viewer reuses
 exports for seeks and releases them after idle time. The server rechecks
 access. Refresh saved HTML after a permission or visibility change.

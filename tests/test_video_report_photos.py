@@ -181,6 +181,57 @@ def test_cancellation_between_versions(monkeypatch, movie, helper):
     assert calls == ["current"]
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+def test_wait_for_scan_export_space(
+    monkeypatch, movie, helper, tmp_path, cancel
+):
+    movie.update(edited=False, originalSize=6 << 30)
+    monkeypatch.setattr(
+        photos.shutil, "disk_usage", lambda _: SimpleNamespace(free=10 << 30)
+    )
+    started = threading.Event()
+    waiting = threading.Event()
+    release = threading.Event()
+    stop = threading.Event()
+    wait = photos._SPACE.wait
+
+    def observe(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    def extract(path, tools, info):
+        started.set()
+        assert release.wait(5)
+        return dict(size=info.st_size, md5="ok")
+
+    monkeypatch.setattr(photos._SPACE, "wait", observe)
+    monkeypatch.setattr(media, "inspect_video", extract)
+    with ThreadPoolExecutor(
+        max_workers=2, initializer=cloud.init_worker, initargs=(stop,)
+    ) as pool:
+        first = pool.submit(photos._inspect, movie, "original", None, False)
+        try:
+            assert started.wait(5)
+            next_row = dict(movie, photoId="second")
+            other = pool.submit(
+                photos._inspect, next_row, "original", None, False
+            )
+            assert waiting.wait(5)
+            assert len(helper) == 1
+            if cancel:
+                stop.set()
+                with pytest.raises(CancelledError):
+                    other.result(timeout=5)
+        finally:
+            release.set()
+        assert first.result(timeout=5)["md5"] == "ok"
+        if not cancel:
+            assert other.result(timeout=5)["md5"] == "ok"
+    assert len(helper) == (1 if cancel else 2)
+    assert not photos._reservations
+    assert not list(tmp_path.iterdir())
+
+
 def test_large_file_uses_free_space(movie, helper, tmp_path):
     movie["originalSize"] = 30 << 30
     with photos.open_media(movie, "original") as path:
