@@ -4,6 +4,7 @@ import builtins
 import io
 import multiprocessing
 import os
+import signal
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -37,7 +38,8 @@ def _forbid_content(patch, root):
 def _protect_worker(root, markers):
     # Spawn imports this module afresh. Parent monkeypatches do not carry
     # over, so guard media reads in each actual worker as well.
-    cloud.protect()
+    scan._init_discovery_worker()
+    assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN
     patch = pytest.MonkeyPatch()
     _forbid_content(patch, root)
     describe = cloud.describe
@@ -85,7 +87,7 @@ def test_parallel_discovery_matches_serial(tmp_path, monkeypatch):
     def pool(**kwargs):
         assert kwargs["max_workers"] == 3
         assert kwargs["mp_context"].get_start_method() == "spawn"
-        assert kwargs["initializer"] is cloud.protect
+        assert kwargs["initializer"] is scan._init_discovery_worker
         kwargs["initializer"] = partial(_protect_worker, root, markers)
         return ProcessPoolExecutor(**kwargs)
 

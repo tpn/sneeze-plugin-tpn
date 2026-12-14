@@ -3,6 +3,7 @@
 import json
 import multiprocessing
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -156,6 +157,13 @@ def _metadata(folder, names):
     return rows, issues
 
 
+def _init_discovery_worker():
+    # The parent handles Ctrl+C and clears the terminal display. Workers
+    # can receive the same interrupt while blocked on their input queue.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    cloud.protect()
+
+
 def _walk(path, jobs, select, accept, issues, progress):
     """Keep a bounded set of listings and metadata batches in flight."""
     queue = deque([(path, None)])
@@ -190,7 +198,7 @@ def _walk(path, jobs, select, accept, issues, progress):
                 pool = ProcessPoolExecutor(
                     max_workers=jobs,
                     mp_context=multiprocessing.get_context("spawn"),
-                    initializer=cloud.protect,
+                    initializer=_init_discovery_worker,
                 )
             if queue and len(pending) < 2 * jobs:
                 folder, names = queue.popleft()
