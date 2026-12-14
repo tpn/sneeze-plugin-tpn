@@ -352,7 +352,8 @@ sne video-report --stop
 ```
 
 If publishing stops because the viewer has incompatible settings, restart
-it first. Run these as separate commands.
+it first. Repeat any custom host, port, TLS and configuration flags on
+both commands. Run these as separate commands.
 
 ```sh
 sne vr --restart
@@ -360,7 +361,9 @@ sne vr --publish -o Movies.html
 ```
 
 Retry an interrupted publication with the same `--publish` command. It
-reuses cached data. For an unfinished scan, first run `--resume -o Movies.html`
+reuses cached data. To finish without newly sharing the report, use
+`--resume --no-serve` with the output path. For a real interrupted scan,
+first run `--resume -o Movies.html`
 with the intended cloud policy. If publication succeeded and only server
 startup failed, use `sne vr --serve`.
 

@@ -97,7 +97,8 @@ def _publish_hint(output, first):
     target = f'-o "{output or "REPORT.html"}"'
     step = "--restart" if first == "restart" else f"--resume {target}"
     return (
-        f"Run sne video-report {step}, "
+        "Keep the same --config, host, port and TLS options on both "
+        f"commands. Run sne video-report {step}, "
         f"then sne video-report --publish {target}."
     )
 
@@ -221,6 +222,7 @@ def _generate(
         if not _prune(cat, out):
             return None
     elif action in ("render", "publish"):
+        retrying = cat.pending is not None
         if action == "publish":
             if not previous or (
                 cat.pending is not None and not cat.can_retry_publish()
@@ -246,7 +248,9 @@ def _generate(
             if not previous:
                 raise ValueError("No completed scan. Use --resume.")
             cat.begin([])
-        if hide_sidecars(cat):
+        # A prior attempt may have hidden sidecars without finishing
+        # the duplicate and move annotations.
+        if hide_sidecars(cat) or retrying:
             cat.annotate()
     else:
         if action == "refresh":
@@ -261,13 +265,10 @@ def _generate(
         saved = cat.begin(intent, resume=action == "resume")
         if isinstance(saved, list):
             saved = dict(intent, roots=saved)
-        elif saved == {"action": "prune_missing"}:
+        elif saved in ({"action": "prune_missing"}, {"action": "publish"}):
+            # Resume preserves the current sharing decision. Only an
+            # explicit --publish may turn a private report into a shared one.
             saved = intent
-        elif saved == {"action": "publish"}:
-            raise ValueError(
-                "Interrupted publication. Retry with "
-                f'sne video-report --publish -o "{cat.output}".'
-            )
         roots = saved["roots"]
         root_types = saved.get("rootTypes", root_types)
         shared = shared and not saved["private"]

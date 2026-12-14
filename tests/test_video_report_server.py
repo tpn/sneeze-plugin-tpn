@@ -147,8 +147,9 @@ def test_publish_retries_after_viewer_restart_without_scanning(
     monkeypatch.setattr(daemon, "_active", lambda _: True)
     monkeypatch.setattr(daemon, "_state", lambda _: status)
     monkeypatch.setattr(daemon, "_verify", lambda *_: None)
-    with pytest.raises(RuntimeError, match="(?s)--restart.*--publish"):
-        local_report(publish=True)
+    with pytest.raises(RuntimeError, match="(?s)--restart.*--publish") as err:
+        local_report(publish=True, host="127.0.0.1")
+    assert "same --config, host, port and TLS options" in str(err.value)
     with catalog.writer(output) as cat:
         assert cat.pending == pending
     assert output.read_bytes() == saved
@@ -164,6 +165,39 @@ def test_publish_retries_after_viewer_restart_without_scanning(
     assert after["roots"] == before["roots"]
     assert after["serverUrl"] == server.origin(isolated)
     assert registry.locate(before["id"]) == output
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_interrupted_publish_can_resume_privately_or_reannotate(
+    local_report, tmp_path, monkeypatch, retry
+):
+    local_report(tmp_path, no_serve=True)
+    output = local_report.output
+    with catalog.writer(output) as cat:
+        cat.begin([])
+        original = dict(name="movie.mp4", status="local", md5="x", size=1)
+        cat.put("movie", original.copy(), [])
+        cat.put("._movie.mp4", dict(original, name="._movie.mp4"), [])
+        cat.annotate()
+        cat.publish(cat.header(), cat.digest())
+    with monkeypatch.context() as patch:
+
+        def interrupt(*args):
+            raise KeyboardInterrupt
+
+        patch.setattr(catalog.Catalog, "annotate", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            local_report(publish=True)
+    assert not registry.reports()[0]["published"]
+    if retry:
+        local_report(publish=True)
+    else:
+        local_report(resume=True, no_serve=True)
+    with catalog.writer(output) as cat:
+        assert cat.pending is None
+        (row,) = cat.rows(cat.active)
+        assert not row.get("duplicate")
+    assert bool(registry.reports()[0]["published"]) is retry
 
 
 @pytest.mark.parametrize("change", ["prune", "revision", "ignored"])
