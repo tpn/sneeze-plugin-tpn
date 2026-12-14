@@ -98,6 +98,11 @@ class VideoReport(InvariantAwareCommand):
         _help = "Withdraw a report without deleting its files."
         _mandatory = False
 
+    class ForgetArg(BoolInvariant):
+        _arg = "--forget"
+        _help = "Remove the registration at -o OLD.html and keep both files."
+        _mandatory = False
+
     class ServeArg(BoolInvariant):
         _arg = "--serve"
         _help = "Start or reuse the shared background server."

@@ -522,6 +522,75 @@ def test_withdraw_during_refresh_and_when_offline(run, tmp_path, monkeypatch):
     assert registry.locate(rid) is None
 
 
+@pytest.mark.parametrize("action", ["render", "refresh"])
+def test_forget_offline_registration_after_move(
+    run, tmp_path, monkeypatch, action
+):
+    old = tmp_path / "old" / run.path.name
+    new = tmp_path / "new" / run.path.name
+    run(clip(tmp_path / "Movies"), output=str(old))
+    rid = catalog.published(old)["id"]
+    assert registry.locate(rid) == old
+    old.parent.rename(new.parent)
+    paths = new, catalog.database(new)
+    before = [path.read_bytes() for path in paths]
+    with pytest.raises(ValueError, match="--forget"):
+        run(output=str(new), **{action: True})
+    with monkeypatch.context() as patch:
+        patch.setenv("SNE_VIDEO_REPORT_CONFIG", str(tmp_path / "absent"))
+        run(forget=True, output=str(old))
+    assert not registry.reports()
+    assert registry.locate(rid) is None
+    assert [path.read_bytes() for path in paths] == before
+
+    run(output=str(new), **{action: True})
+    saved = catalog.published(new)
+    assert saved["id"] == rid
+    assert saved["serverUrl"] is None
+    assert registry.locate(rid) is None
+    assert not registry.check(new, rid)["published"]
+    run(publish=True, output=str(new))
+    assert registry.locate(rid) == new
+
+
+def test_forget_preserves_local_files_and_requires_output(run, tmp_path):
+    run(clip(tmp_path / "Movies"))
+    paths = run.path, catalog.database(run.path)
+    before = [path.read_bytes() for path in paths]
+    with pytest.raises(ValueError, match="Select a report"):
+        run(forget=True, output=None)
+    with pytest.raises(ValueError, match="one primary"):
+        run(forget=True, unpublish=True)
+    assert len(registry.reports()) == 1
+    run(forget=True)
+    assert [path.read_bytes() for path in paths] == before
+    assert not registry.reports()
+    with registry._db() as db:
+        assert not db.execute("SELECT 1 FROM published_hashes").fetchone()
+    with pytest.raises(ValueError, match="No registered report"):
+        run(forget=True)
+
+
+def test_forget_during_refresh_does_not_register_again(
+    run, tmp_path, monkeypatch
+):
+    run(clip(tmp_path / "Movies"))
+    rid = run.read()["id"]
+    save = report.save_report
+
+    def forget(*args):
+        run(forget=True)
+        return save(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(report, "save_report", forget)
+        run(refresh=True)
+    assert not registry.reports()
+    assert registry.locate(rid) is None
+    run(render=True)
+    assert not registry.check(run.path, rid)["published"]
+
+
 def test_options_and_settings(tmp_path, monkeypatch):
     cfg = tmp_path / "report.toml"
     cfg.write_text("jobs=1\nprobe_all=true\n")

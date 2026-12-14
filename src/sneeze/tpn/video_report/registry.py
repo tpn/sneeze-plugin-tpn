@@ -71,7 +71,10 @@ def _by_id(db, output, report_id):
         "SELECT * FROM reports WHERE id = ?", (report_id,)
     ).fetchone()
     if old and os.path.normcase(old["output"]) != os.path.normcase(output):
-        raise ValueError("This report ID belongs to another catalog")
+        raise ValueError(
+            "This report ID belongs to another catalog. "
+            "If you moved both files, use --forget -o OLD.html first."
+        )
     return old
 
 
@@ -88,6 +91,15 @@ def check(output: Path, report_id: str, *, allow_replacement=False):
 
 def withdraw(output: Path):
     """Block new requests even if the catalog is missing or busy."""
+    return _revoke(output, forget=False)
+
+
+def forget(output: Path):
+    """Release the path and ID without opening or modifying either file."""
+    _revoke(output, forget=True)
+
+
+def _revoke(output, *, forget):
     # Match creation's physical parent before any lexical normalization.
     # A link followed by '..' can identify a different registered report.
     output = Path(output).absolute()
@@ -105,7 +117,12 @@ def withdraw(output: Path):
         row = _by_output(db, output)
         if not row:
             raise ValueError("No registered report at this output path")
-        db.execute("UPDATE reports SET published=0 WHERE id=?", (row["id"],))
+        if forget:
+            db.execute("DELETE FROM reports WHERE id=?", (row["id"],))
+        else:
+            db.execute(
+                "UPDATE reports SET published=0 WHERE id=?", (row["id"],)
+            )
         return dict(row, published=False)
 
 
@@ -116,12 +133,16 @@ def register(
     *,
     digest=None,
     hashes=None,
+    require_existing=False,
 ):
     """Republishing an update must not undo an earlier unpublish."""
     output = os.path.abspath(output)
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
         old = _by_id(db, output, meta["id"])
+        if require_existing and not old:
+            # --forget during a scan wins over the scan's stale decision.
+            return dict(meta, output=output, published=False)
         if publish is None:
             publish = old is None or bool(old["published"])
         # A new catalog reusing a removed report's filename gets a new ID.

@@ -28,6 +28,7 @@ ACTIONS = (
     "prune_missing",
     "publish",
     "unpublish",
+    "forget",
     *CONTROLS,
 )
 
@@ -163,7 +164,9 @@ def _prune(cat, out):
     return True
 
 
-def _generate(cat, action, inputs, s, options, out, err, shared):
+def _generate(
+    cat, action, inputs, s, options, out, err, shared, *, was_registered
+):
     previous = cat.header()
     old_roots = previous.get("roots", [])
     roots = list(inputs)
@@ -238,7 +241,12 @@ def _generate(cat, action, inputs, s, options, out, err, shared):
         # A withdrawal during the scan wins unless explicitly publishing.
         publish = None if shared and action != "publish" else shared
         item = registry.register(
-            cat.output, header, publish=publish, digest=digest, hashes=hashes
+            cat.output,
+            header,
+            publish=publish,
+            digest=digest,
+            hashes=hashes,
+            require_existing=was_registered,
         )
     for warning in issues:
         print(f"Warning: {warning}", file=err)
@@ -248,11 +256,16 @@ def _generate(cat, action, inputs, s, options, out, err, shared):
 
 def execute(args, options, out, err):
     action = choose_action(options, bool(args or options.get("photos")))
-    if action == "unpublish":
+    if action in ("unpublish", "forget"):
         # Revocation must work during a long scan, after a drive goes
         # offline and even if the viewer's TLS configuration is broken.
-        registry.withdraw(Path(options["output"]).expanduser())
-        print("Local only. Report is unpublished.", file=out)
+        output = Path(options["output"]).expanduser()
+        if action == "forget":
+            registry.forget(output)
+            print("Removed the registration. Files are unchanged.", file=out)
+        else:
+            registry.withdraw(output)
+            print("Local only. Report is unpublished.", file=out)
         return
     if action in ("status", "stop"):
         # Stopping an existing listener must survive a broken config.
@@ -336,7 +349,17 @@ def execute(args, options, out, err):
             file=out,
             flush=True,
         )
-        item = _generate(cat, action, roots, s, options, out, err, shared)
+        item = _generate(
+            cat,
+            action,
+            roots,
+            s,
+            options,
+            out,
+            err,
+            shared,
+            was_registered=registered is not None,
+        )
         if item is None:
             return
     if not item["published"]:
