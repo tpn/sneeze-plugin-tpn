@@ -104,7 +104,8 @@ def choose_action(options, inputs):
 
 
 def _roots(args, photos):
-    roots = []
+    """Only explicitly supplied sources authorize a change of scope."""
+    roots = {}
     for arg in args:
         path = Path(arg).expanduser().absolute()
         if path.is_symlink() or path.is_junction():
@@ -112,20 +113,22 @@ def _roots(args, photos):
         if inside_library(path):
             raise ValueError("Use --photos instead of library internals")
         if path.is_dir():
+            kind = "directory"
             path = path.resolve(strict=True)
         elif path.is_file():
+            kind = "file"
             # Resolve the ancestry without opening a cloud-only leaf.
             path = path.parent.resolve(strict=True) / path.name
         else:
             raise ValueError(f"Source is unavailable: {path}")
         if inside_library(path):
             raise ValueError("Use --photos instead of library internals")
-        roots.append(str(path))
+        roots[str(path)] = kind
     if photos:
         if sys.platform != "darwin":
             raise ValueError("--photos requires macOS")
-        roots.append(PHOTOS)
-    return list(dict.fromkeys(roots))
+        roots[PHOTOS] = "photos"
+    return roots
 
 
 def _prune(cat, out):
@@ -154,9 +157,11 @@ def _prune(cat, out):
     return True
 
 
-def _generate(cat, action, roots, s, options, out, err, shared):
+def _generate(cat, action, inputs, s, options, out, err, shared):
     previous = cat.header()
     old_roots = previous.get("roots", [])
+    roots = list(inputs)
+    root_types = previous.get("rootTypes", {}) | inputs
     issues = previous.get("issues", [])
     if action == "prune_missing":
         if not _prune(cat, out):
@@ -170,6 +175,7 @@ def _generate(cat, action, roots, s, options, out, err, shared):
             roots = old_roots
         intent = dict(
             roots=roots,
+            rootTypes=root_types,
             probe_all=s.probe_all,
             private=not shared,
             force=bool(options.get("force")),
@@ -178,10 +184,18 @@ def _generate(cat, action, roots, s, options, out, err, shared):
         if isinstance(saved, list):
             saved = dict(intent, roots=saved)
         roots = saved["roots"]
+        root_types = saved.get("rootTypes", root_types)
         shared = shared and not saved["private"]
         s = replace(s, probe_all=saved["probe_all"])
         if roots:
-            issues = scan(cat, roots, s, out, force=saved["force"])
+            issues = scan(
+                cat,
+                roots,
+                s,
+                out,
+                force=saved["force"],
+                root_types=root_types,
+            )
         else:
             cat.annotate()
     roots = list(dict.fromkeys(old_roots + roots))
@@ -200,6 +214,7 @@ def _generate(cat, action, roots, s, options, out, err, shared):
         id=cat.id,
         title=cat.output.stem,
         roots=roots,
+        rootTypes=root_types,
         count=count,
         generated=catalog.now(),
         issues=issues,
@@ -257,7 +272,7 @@ def execute(args, options, out, err):
     roots = _roots(args, options.get("photos"))
     name = options.get("output")
     if not name:
-        prefix = "Photos" if roots == [PHOTOS] else "Videos"
+        prefix = "Photos" if list(roots) == [PHOTOS] else "Videos"
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         name = (
             Path(s.reports_dir) / f"{prefix}-{stamp}-{uuid4().hex[:8]}.html"

@@ -63,7 +63,27 @@ def confirmed_missing(row):
     return False
 
 
-def discover(roots, output, probe_all, issues, known=()):
+def _infer_root_types(roots, root_types, refs):
+    """Recover older scan scopes only from prior catalog membership."""
+    unknown = set(roots).difference(root_types)
+    if not unknown:
+        return
+    if PHOTOS in unknown:
+        root_types[PHOTOS] = "photos"
+        unknown.remove(PHOTOS)
+    for key, ref in refs.items():
+        for root in unknown.intersection(json.loads(ref["sources"])):
+            path = Path(root)
+            if key == identity(cloud.logical_path(path)):
+                # A direct match takes precedence over any descendants.
+                root_types[root] = "file"
+            elif Path(key).is_relative_to(path):
+                root_types.setdefault(root, "directory")
+
+
+def discover(
+    roots, output, probe_all, issues, known=(), root_types=None
+):
     found = {}
     parents = {}
     excluded = {output, output.with_suffix(".sqlite3")}
@@ -137,9 +157,17 @@ def discover(roots, output, probe_all, issues, known=()):
             if path.parent.resolve(strict=True) != path.parent:
                 raise ValueError("Source ancestry changed since registration")
             mode = path.lstat().st_mode
-            if stat.S_ISREG(mode):
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                raise ValueError("Not a directory or regular file")
+            kind = "file" if stat.S_ISREG(mode) else "directory"
+            if root_types is not None and root_types.get(root) != kind:
+                raise ValueError(
+                    "Source type changed or unknown. Use --amend with "
+                    "this path to authorize it."
+                )
+            if kind == "file":
                 add(path, root)
-            elif stat.S_ISDIR(mode):
+            else:
                 for folder, dirs, files in path.walk(
                     on_error=lambda e: issues.append(str(e))
                 ):
@@ -152,8 +180,6 @@ def discover(roots, output, probe_all, issues, known=()):
                     dirs[:] = sorted(d for d in dirs if not skip(folder / d))
                     for name in sorted(files):
                         add(folder / name, root)
-            else:
-                raise ValueError("Not a directory or regular file")
         except _ERRORS as exc:
             issues.append(f"{root}: {exc}")
     return found
@@ -243,7 +269,7 @@ def inspect(row, tools, allowed, gate, previous=None):
         )
 
 
-def scan(cat, roots, s, out, *, force=False):
+def scan(cat, roots, s, out, *, force=False, root_types=None):
     cloud.protect()
     tools = media.Tools.find(s)
     recipe = [RECIPE, tools.ffprobe, tools.ffmpeg, tools.exiftool]
@@ -259,7 +285,11 @@ def scan(cat, roots, s, out, *, force=False):
         else {}
     )
     issues = []
-    found = discover(roots, cat.output, s.probe_all, issues, known=refs)
+    if root_types is not None:
+        _infer_root_types(roots, root_types, refs)
+    found = discover(
+        roots, cat.output, s.probe_all, issues, known=refs, root_types=root_types
+    )
     covered = set(roots)
     counts = dict(processed=0, reused=0, skipped=0, missing=0, failed=0)
     print(f"Discovered {len(found)} candidate(s)", file=out, flush=True)
@@ -400,8 +430,10 @@ def scan(cat, roots, s, out, *, force=False):
                 previous = None
                 if key in refs and not force:
                     previous = cat.load(refs.get(key))
-                    if previous.get("parentIdentity") != row.get(
-                        "parentIdentity"
+                    if (
+                        previous.get("recipe") != recipe
+                        or previous.get("parentIdentity")
+                        != row.get("parentIdentity")
                     ):
                         previous = None
                 task = pool.submit(
