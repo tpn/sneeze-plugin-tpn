@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import cloud, media
 from .catalog import encode, now
+from .progress import Progress
 
 PHOTOS = "photos://system"
 RECIPE = 1
@@ -82,13 +83,15 @@ def _infer_root_types(roots, root_types, refs):
 
 
 def discover(
-    roots, output, probe_all, issues, known=(), root_types=None
+    roots, output, probe_all, issues, known=(), root_types=None, progress=None
 ):
     found = {}
     parents = {}
     excluded = {output, output.with_suffix(".sqlite3")}
 
     def add(path, root):
+        if progress:
+            progress.files += 1
         logical = cloud.logical_path(path)
         explicit = str(path) == root
         ext = logical.suffix.lower()
@@ -129,6 +132,8 @@ def discover(
             if hasattr(info, "st_birthtime"):
                 row["fileCreated"] = media.timestamp(info.st_birthtime)
             found[key] = dict(row=row, members={root}, explicit=explicit)
+            if progress:
+                progress.candidates = len(found)
         except _ERRORS as exc:
             issues.append(f"{path}: {exc}")
 
@@ -143,12 +148,19 @@ def discover(
         if root == PHOTOS:
             from . import photos
 
+            if progress:
+                progress.stage = "Apple Photos"
             for row in photos.discover():
                 found[PHOTOS + "/" + row["photoId"]] = dict(
                     row=row,
                     members={root},
                     explicit=True,
                 )
+                if progress:
+                    progress.files += 1
+                    progress.candidates = len(found)
+            if progress:
+                progress.stage = "Discovering"
             continue
         path = Path(root)
         try:
@@ -171,6 +183,8 @@ def discover(
                 for folder, dirs, files in path.walk(
                     on_error=lambda e: issues.append(str(e))
                 ):
+                    if progress:
+                        progress.folders += 1
                     try:
                         parents[folder] = parent_identity(folder)
                     except _ERRORS as exc:
@@ -287,12 +301,20 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
     issues = []
     if root_types is not None:
         _infer_root_types(roots, root_types, refs)
-    found = discover(
-        roots, cat.output, s.probe_all, issues, known=refs, root_types=root_types
-    )
+    with Progress(out) as discovery:
+        found = discover(
+            roots,
+            cat.output,
+            s.probe_all,
+            issues,
+            known=refs,
+            root_types=root_types,
+            progress=discovery,
+        )
     covered = set(roots)
     counts = dict(processed=0, reused=0, skipped=0, missing=0, failed=0)
-    print(f"Discovered {len(found)} candidate(s)", file=out, flush=True)
+    if not discovery.terminal:
+        print(f"Discovered {len(found)} candidate(s)", file=out, flush=True)
 
     for key, ref in refs.items():
         if key in found or not covered.intersection(
@@ -345,10 +367,8 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
     gate = threading.Lock()
     cancelled = threading.Event()
     pending = {}
-    done = 0
 
     def store_result(key, result=None, error=None, skipped=False):
-        nonlocal done
         candidate = todo[key]
         row = candidate["row"]
         ref = refs.get(key)
@@ -380,9 +400,6 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
         if ref:
             result["id"] = ref["id"]
         cat.put(key, result, candidate["members"])
-        done += 1
-        if done % 25 == 0:
-            print(f"Checked {done}/{len(todo)}", file=out, flush=True)
 
     def drain():
         # Return to Python regularly so Ctrl+C is seen even on runtimes
@@ -410,12 +427,17 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
                     store_result(key, error=exc)
             else:
                 store_result(key, result)
+            finally:
+                progress.advance()
 
-    with ThreadPoolExecutor(
-        max_workers=s.jobs,
-        initializer=cloud.init_worker,
-        initargs=(cancelled,),
-    ) as pool:
+    with (
+        Progress(out, len(todo)) as progress,
+        ThreadPoolExecutor(
+            max_workers=s.jobs,
+            initializer=cloud.init_worker,
+            initargs=(cancelled,),
+        ) as pool,
+    ):
         try:
             for key, candidate in todo.items():
                 row = candidate["row"]
@@ -426,15 +448,14 @@ def scan(cat, roots, s, out, *, force=False, root_types=None):
 
                     if not row.get("photoId") or not has_local_version(row):
                         store_result(key, skipped=True)
+                        progress.advance()
                         continue
                 previous = None
                 if key in refs and not force:
                     previous = cat.load(refs.get(key))
-                    if (
-                        previous.get("recipe") != recipe
-                        or previous.get("parentIdentity")
-                        != row.get("parentIdentity")
-                    ):
+                    if previous.get("recipe") != recipe or previous.get(
+                        "parentIdentity"
+                    ) != row.get("parentIdentity"):
                         previous = None
                 task = pool.submit(
                     inspect, row, tools, online and consent, gate, previous

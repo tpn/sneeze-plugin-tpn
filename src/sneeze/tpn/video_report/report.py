@@ -90,7 +90,13 @@ def choose_action(options, inputs):
         if not inputs:
             raise ValueError("Supply one or more paths or --photos")
     elif inputs:
-        raise ValueError("Inputs require a new scan or --amend")
+        flag = "--" + action.replace("_", "-")
+        raise ValueError(
+            f"{flag} does not take input paths or --photos. "
+            'For a new scan, run sne video-report "PATH" '
+            "(sharing starts automatically). For a private scan use "
+            '--no-serve. To add files, use --amend -o REPORT.html "PATH".'
+        )
     if action != "create" and action not in (*CONTROLS, "list"):
         if not options.get("output"):
             raise ValueError("Select a report with -o PATH.html")
