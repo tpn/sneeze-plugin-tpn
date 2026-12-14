@@ -30,6 +30,21 @@
   const report = read($('video-report'));
   const rows = report.rows;
   document.querySelectorAll('script.video-rows').forEach(el => rows.push(...read(el)));
+  // Existing catalogs may store a string rotation tag and unswapped dimensions.
+  function normalizeRotation(row) {
+    if (typeof row?.rotation !== 'string') return;
+    const degrees = Number(row.rotation);
+    if (!Number.isFinite(degrees)) return;
+    row.rotation = degrees;
+    if (Math.abs(degrees) % 180 === 90 && row.width && row.height) {
+      row.displayWidth = row.height;
+      row.displayHeight = row.width;
+    }
+  }
+  for (const row of rows) {
+    normalizeRotation(row);
+    normalizeRotation(row.original);
+  }
   const hosted = ['https:', 'http:'].includes(location.protocol);
   function serverOrigin() {
     if (hosted) return location.origin;
@@ -186,7 +201,7 @@
     const key = path => windows(path) ? path.toLowerCase() : path;
     function normalize(path) {
       if (!path || typeof path !== 'string') return '';
-      if (/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)) {
+      if (/^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(path)) {
         path = path.replaceAll('\\', '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '');
       }
       return path.replace(/\/+$/, '') || '/';
@@ -385,6 +400,7 @@
   }
   function filter() {
     clearTimeout(searchTimer);
+    searchTimer = undefined;
     const query = $('search').value.trim().toLowerCase();
     const tests = [], chips = [];
     function add(label, test, clear) {
@@ -886,6 +902,11 @@
     return null;
   }
   function show(i, selected = null, choice = 'current') {
+    if (searchTimer !== undefined) {
+      const selectedRow = results[i];
+      filter();
+      i = results.indexOf(selectedRow);
+    }
     if (i < 0 || i >= results.length) return;
     stop();
     hidePeek();

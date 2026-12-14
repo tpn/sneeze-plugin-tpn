@@ -241,3 +241,40 @@ test('large sibling lists can be narrowed without searching the catalog', async 
   assert.deepEqual(await visible(page), ['31']);
   assert.equal(await page.locator('.folder-name').textContent(), 'nested');
 });
+
+test('pending large-page searches preserve the selected video by identity', async t => {
+  const page = await viewer(t, [movie(0), movie(1), movie(2)]);
+  await page.selectOption('#limit', '200');
+  // Click in the same event turn to avoid depending on the debounce interval.
+  const searchThenClick = id => page.evaluate(id => {
+    const search = document.getElementById('search');
+    search.value = '0002';
+    search.dispatchEvent(new Event('input'));
+    document.querySelector('tr[data-id="' + id + '"] .open').click();
+  }, id);
+  await searchThenClick(0);
+  assert.equal(await page.isVisible('#details'), false);
+  assert.deepEqual(await visible(page), ['2']);
+  await page.fill('#search', '');
+  await page.waitForSelector('tr[data-id="0"]');
+  await searchThenClick(2);
+  assert.equal(await page.locator('#position').textContent(), '1 of 1');
+  assert.equal(await page.locator('#fileTitle').textContent(), '0002 River.mp4');
+  assert.ok(await page.isDisabled('#forward'));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('tr[data-id="2"] .open:focus');
+});
+
+test('legacy FFprobe rotations and literal backslashes in POSIX paths', async t => {
+  const source = '/\\Clips';
+  const page = await viewer(t, [
+    { ...movie(0, 640, 360), source, path: source + '/a.mp4',
+      rotation: '90', displayWidth: 640, displayHeight: 360 },
+    { ...movie(1, 640, 360), source, path: source + '/b.mp4' },
+  ]);
+  await page.click('#filters summary');
+  assert.deepEqual(await page.locator('.folder-name').allTextContents(), [source]);
+  await page.click('.folder-child');
+  await page.selectOption('#orientation', 'Portrait');
+  assert.deepEqual(await visible(page), ['0']);
+});
