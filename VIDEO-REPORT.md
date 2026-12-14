@@ -99,6 +99,20 @@ playback, Apple Photos, or a blocked local file, open the served report.
 - Choose System, Light or Dark at the top of a report or the shared report
   picker. System follows the device's current appearance. The browser saves
   an override when storage is available.
+- Open **Filters** and choose a folder to include its videos and subfolders.
+  Only the next level appears. Use the path above the list to go back or
+  **All folders** to start over. Folder counts are totals before filtering.
+  **This folder only** excludes subfolders when both kinds of videos exist.
+  Large lists have their own search box for the current level.
+- For upscaling candidates, choose **Resolution → At most → 720p**.
+  Select **Landscape** if you want horizontal clips. **Is** matches a single
+  resolution and **At least** includes higher resolutions. Rotated clips
+  use their displayed orientation. Resolution uses the shorter edge, grouping
+  common widescreen crops such as 1920 × 800 with 1080p. 4K includes UHD and
+  DCI 2160p. Unknown sizes have their own option and never match a range.
+- **Done** closes the panel. Remove an individual filter above the table or
+  choose **Reset filters** to keep just the text search. Set **Rows** below
+  the table to show up to 1,000 matches per page.
 - On desktop, drag the right edge of Filename to resize it. Double-click
   the divider to fit the longest matching filename across all pages. With
   the divider focused, use Left and Right to resize, End to fit or Home to
@@ -392,7 +406,7 @@ publishing so the viewer understands hidden Finder entries.
 Run the Python tests in `tests/test_video_report*.py` and Ruff.
 The Node browser checks use Playwright and the benchmark also needs
 FFmpeg and OpenSSL. Set `VIDEO_REPORT_BROWSER=msedge` for installed Edge.
-Run `node --test tests/video_report_browser.cjs tests/video_report_theme.cjs` and
+Run `node --test tests/video_report_browser.cjs tests/video_report_filters.cjs tests/video_report_theme.cjs` and
 `node tests/video_report_benchmark.cjs`. Use disposable test data.
 The browser benchmark measures synthetic snapshots. Initial scan time
 also depends on codecs, disk throughput, movie length and cloud transfers.
