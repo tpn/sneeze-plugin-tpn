@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from . import media
+from . import cloud, media
 from .cloud import process_env
 
 _SUPPORT = Path.home() / "Library/Application Support/Sneeze"
@@ -107,12 +107,10 @@ def _request(action, **fields):
         action, 60
     )
     try:
-        process = subprocess.run(
+        process = cloud.provider_run(
             [build()],
-            input=payload,
-            capture_output=True,
+            payload=payload,
             timeout=timeout,
-            env=process_env(),
             check=True,
         )
         result = json.loads(process.stdout)
@@ -138,13 +136,34 @@ def discover():
         row.setdefault("created", None)
         row.setdefault("modified", None)
         row.setdefault("size", None)
-        row["originalSize"] = row["size"]
+        row.setdefault("originalSize", None)
         if row["status"] == "online":
             row["notes"] = [
                 "Some Photos media requires a download or could not be "
                 "verified locally. Previews and metadata may be incomplete."
             ]
         yield row
+
+
+def _versions(row):
+    return ("current", "original") if row["edited"] else ("original",)
+
+
+def _local(row, version):
+    return row.get(version + "Local", row["status"] == "local")
+
+
+def download_sizes(row):
+    """Include only the versions that may require network access."""
+    return [
+        row.get(version + "Size")
+        for version in _versions(row)
+        if not _local(row, version)
+    ]
+
+
+def has_local_version(row):
+    return any(_local(row, version) for version in _versions(row))
 
 
 def authorized(ids: list[str], signatures=None) -> set[str]:
@@ -326,7 +345,9 @@ def open_media(row, version):
 
 def _inspect(row, version, tools, download):
     with _LOCK, tempfile.TemporaryDirectory(dir=_workspace()) as temp:
+        cloud.check_cancelled()
         path = _export(row, version, Path(temp), download)
+        cloud.check_cancelled()
         video = media.inspect_video(path, tools, path.stat())
     if not video:
         raise OSError("Photos returned no video stream")
@@ -372,9 +393,26 @@ def _strip_temp_paths(value, path):
 def inspect(row, tools, allow_download: bool, *, previous=None):
     """Keep edits and originals separate even if one timeline fails."""
     result = dict(row)
-    versions = ("current", "original") if row["edited"] else ("original",)
     notes = []
-    for version in versions:
+    for version in _versions(row):
+        cloud.check_cancelled()
+        local = _local(row, version)
+        if not local and not allow_download:
+            # Never replace missing edited frames with the original.
+            if previous and previous.get("signature") == row["signature"]:
+                if version == "current":
+                    result = previous | result
+                    result["size"] = previous.get("size")
+                    result.pop("md5", None)
+                    result.pop("original", None)
+                elif previous.get("original"):
+                    result["original"] = dict(previous["original"])
+                    result["original"].pop("md5", None)
+                    result["originalSize"] = previous.get("originalSize")
+            result["incomplete"] = True
+            label = "Edit" if version == "current" else "Original"
+            notes.append(f"{label} download skipped. Details may be cached.")
+            continue
         try:
             reusable = (
                 previous
@@ -388,7 +426,10 @@ def inspect(row, tools, allow_download: bool, *, previous=None):
             if reusable:
                 video = previous["original"]
             else:
-                video = _inspect(row, version, tools, allow_download)
+                # Only versions that were online at the prompt get consent.
+                video = _inspect(
+                    row, version, tools, allow_download and not local
+                )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             result["incomplete"] = True
             if version == "current":
@@ -408,6 +449,7 @@ def inspect(row, tools, allow_download: bool, *, previous=None):
         if version == "current":
             result.pop("md5", None)
         notes.extend(video.get("notes", []))
+    cloud.check_cancelled()
     _check(row)
     result["notes"] = notes
     if not result.get("incomplete"):

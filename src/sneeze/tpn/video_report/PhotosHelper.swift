@@ -125,7 +125,8 @@ private func availability(_ asset: PHAsset,
 private func entry(_ asset: PHAsset) -> Payload {
     let edited = asset.hasAdjustments
     let (originalReady, size) = availability(asset, .original)
-    let currentReady = !edited || availability(asset, .current).0
+    let (currentReady, currentSize) = edited
+        ? availability(asset, .current) : (originalReady, size)
     var row: Payload = [
         "photoId": asset.localIdentifier,
         "signature": signature(asset),
@@ -134,13 +135,16 @@ private func entry(_ asset: PHAsset) -> Payload {
         "width": asset.pixelWidth, "height": asset.pixelHeight,
         "duration": asset.duration,
         "status": originalReady && currentReady ? "local" : "online",
-        "currentLocal": edited ? currentReady : originalReady,
+        "currentLocal": currentReady,
         "originalLocal": originalReady
     ]
     let iso = ISO8601DateFormatter()
     row["created"] = asset.creationDate.map { iso.string(from: $0) }
     row["modified"] = asset.modificationDate.map { iso.string(from: $0) }
-    row["size"] = size
+    // A local original's size is not a transfer estimate for a remote edit.
+    row["size"] = currentSize
+    row["currentSize"] = currentSize
+    row["originalSize"] = size
     if let size = size, let resource = original(asset) {
         row["originalSignature"] = [
             asset.localIdentifier, resource.originalFilename,

@@ -6,7 +6,9 @@ import plistlib
 import stat
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import CancelledError
 from contextlib import suppress
 from functools import cache
 from pathlib import Path
@@ -22,6 +24,66 @@ WINDOWS_ATTRIBUTES = {
     0x400000: "Recall on data access",
 }
 SF_DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
+_worker = threading.local()
+
+
+def init_worker(cancel):
+    """Bind only this scan's workers to its cancellation signal."""
+    _worker.cancel = cancel
+
+
+def check_cancelled():
+    event = getattr(_worker, "cancel", None)
+    if event is not None and event.is_set():
+        raise CancelledError
+
+
+def provider_run(args, *, timeout, payload=None, check=False):
+    """Stop the active provider or media tool when a scan is cancelled."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if getattr(_worker, "cancel", None) is None:
+        return subprocess.run(
+            args,
+            creationflags=flags,
+            input=payload,
+            stdin=None if payload is not None else subprocess.DEVNULL,
+            env=process_env(),
+            capture_output=True,
+            timeout=timeout,
+            check=check,
+        )
+    check_cancelled()
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(
+        args,
+        creationflags=flags,
+        env=process_env(),
+        stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        try:
+            while True:
+                check_cancelled()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                try:
+                    out, err = proc.communicate(
+                        payload, timeout=min(0.25, remaining)
+                    )
+                    break
+                except subprocess.TimeoutExpired:
+                    # communicate retains its input and partial output.
+                    payload = None
+        except BaseException:
+            proc.kill()
+            proc.communicate()
+            raise
+        result = subprocess.CompletedProcess(args, proc.returncode, out, err)
+        if check:
+            result.check_returncode()
+        return result
 
 
 def process_env():
@@ -239,11 +301,9 @@ def _mac_request(path):
         }
     }
     """
-    subprocess.run(
+    provider_run(
         ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, str(path)],
         check=True,
-        capture_output=True,
-        env=process_env(),
         timeout=30,
     )
 
@@ -252,7 +312,7 @@ def hydrate(path: Path):
     """Request only this approved item and verify it before extraction."""
     deadline = time.monotonic() + 300
     if sys.platform == "win32":
-        result = subprocess.run(
+        result = provider_run(
             [
                 sys.executable,
                 "-c",
@@ -261,8 +321,6 @@ def hydrate(path: Path):
                 str(path),
             ],
             timeout=300,
-            capture_output=True,
-            env=process_env(),
         )
         if result.returncode:
             raise OSError("Cloud download refused or unsupported")
@@ -274,6 +332,7 @@ def hydrate(path: Path):
     else:
         raise OSError("Unsupported cloud provider")
     while True:
+        check_cancelled()
         try:
             if describe(path, path.stat())[1] == "local":
                 return

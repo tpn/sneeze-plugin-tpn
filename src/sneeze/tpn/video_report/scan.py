@@ -125,11 +125,19 @@ def discover(roots, output, probe_all, issues):
 def approve(rows, policy, out):
     if not rows or policy == "skip":
         return False
-    known = sum(row.get("size") or 0 for row in rows)
-    unknown = sum(row.get("size") is None for row in rows)
+    sizes = []
+    for row in rows:
+        if row.get("photoId"):
+            from .photos import download_sizes
+
+            sizes.extend(download_sizes(row))
+        else:
+            sizes.append(row.get("size"))
+    known = sum(size or 0 for size in sizes)
+    unknown = sizes.count(None)
     print(
-        f"{len(rows)} cloud item(s) need content. Known size "
-        f"{known:,} bytes, {unknown} unknown.",
+        f"{len(rows)} cloud item(s), {len(sizes)} version(s). "
+        f"Known size {known:,} bytes, {unknown} unknown.",
         file=out,
         flush=True,
     )
@@ -148,16 +156,19 @@ def approve(rows, policy, out):
 
 
 def inspect(row, tools, allowed, gate, previous=None):
+    cloud.check_cancelled()
     if row.get("photoId"):
         from . import photos
 
         if allowed:
             with gate:
+                cloud.check_cancelled()
                 return photos.inspect(row, tools, True, previous=previous)
         return photos.inspect(row, tools, False, previous=previous)
     path = Path(row["path"])
     if allowed:
         with gate:
+            cloud.check_cancelled()
             # Revalidate exactly the directory entry shown at consent.
             candidate = path
             if row.get("size") is None and sys.platform == "darwin":
@@ -169,7 +180,9 @@ def inspect(row, tools, allowed, gate, previous=None):
                 or media.signature(before) != row["signature"]
             ):
                 raise ValueError("Cloud item changed. Refresh to retry.")
+            cloud.check_cancelled()
             cloud.hydrate(path)
+    cloud.check_cancelled()
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("Source changed type while scanning")
@@ -260,6 +273,7 @@ def scan(cat, roots, s, out, *, force=False):
     ]
     consent = approve(online, s.cloud, out)
     gate = threading.Lock()
+    cancelled = threading.Event()
     pending = {}
     done = 0
 
@@ -298,7 +312,13 @@ def scan(cat, roots, s, out, *, force=False):
             print(f"Checked {done}/{len(todo)}", file=out, flush=True)
 
     def drain():
-        for task in wait(pending, return_when=FIRST_COMPLETED).done:
+        # Return to Python regularly so Ctrl+C is seen even on runtimes
+        # where indefinite waits on Windows do not handle SIGINT.
+        while True:
+            ready = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+            if ready.done:
+                break
+        for task in ready.done:
             key = pending.pop(task)
             item = todo[key]
             try:
@@ -318,19 +338,27 @@ def scan(cat, roots, s, out, *, force=False):
             else:
                 store_result(key, result)
 
-    with ThreadPoolExecutor(max_workers=s.jobs) as pool:
+    with ThreadPoolExecutor(
+        max_workers=s.jobs,
+        initializer=cloud.init_worker,
+        initargs=(cancelled,),
+    ) as pool:
         try:
             for key, candidate in todo.items():
                 row = candidate["row"]
                 online = row["status"] == "online"
                 if online and not consent:
-                    store_result(key, skipped=True)
-                    continue
+                    if row.get("photoId"):
+                        from .photos import has_local_version
+
+                    if not row.get("photoId") or not has_local_version(row):
+                        store_result(key, skipped=True)
+                        continue
                 previous = None
                 if key in refs and not force:
                     previous = cat.load(refs.get(key))
                 task = pool.submit(
-                    inspect, row, tools, online, gate, previous
+                    inspect, row, tools, online and consent, gate, previous
                 )
                 pending[task] = key
                 if len(pending) >= s.jobs * 2:
@@ -338,6 +366,7 @@ def scan(cat, roots, s, out, *, force=False):
             while pending:
                 drain()
         finally:
+            cancelled.set()
             for task in pending:
                 task.cancel()
     cat.annotate()

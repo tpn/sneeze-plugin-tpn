@@ -1,7 +1,10 @@
 """Use synthetic PhotoKit responses. Never request actual library access."""
 
+import io
 import json
 import sys
+import threading
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
@@ -9,7 +12,8 @@ from urllib.request import url2pathname
 
 import pytest
 
-from sneeze.tpn.video_report import photos
+from sneeze.tpn.video_report import catalog, cloud, media, photos, scan
+from sneeze.tpn.video_report.settings import Settings
 
 
 @pytest.fixture
@@ -60,6 +64,71 @@ def test_skipped_download_has_warning(movie, helper):
     assert "download" in row["notes"][0]
     assert row["size"] is None and not row.get("md5")
     assert helper == [("discover", {})]
+
+
+@pytest.mark.parametrize("policy", ["skip", "download"])
+@pytest.mark.parametrize("current_local", [True, False])
+def test_consent_for_each_timeline(
+    monkeypatch, movie, helper, tmp_path, policy, current_local
+):
+    movie.update(
+        status="online",
+        currentLocal=current_local,
+        originalLocal=not current_local,
+        currentSize=1000 if current_local else None,
+        originalSize=None if current_local else 6000,
+    )
+    monkeypatch.setattr(catalog, "SNEEZE_RUN_DIR", str(tmp_path))
+    monkeypatch.setattr(cloud, "protect", lambda: None)
+    monkeypatch.setattr(
+        media.Tools, "find", lambda _: media.Tools("probe", "tool", None)
+    )
+
+    def inspect(path, tools, info):
+        version = path.read_text()
+        return dict(md5=version, frames=[version], size=info.st_size)
+
+    monkeypatch.setattr(media, "inspect_video", inspect)
+    out = io.StringIO()
+    with catalog.writer(tmp_path / "reports.html", create=True) as cat:
+        cat.begin([scan.PHOTOS])
+        scan.scan(cat, [scan.PHOTOS], Settings(cloud=policy), out)
+        (row,) = cat.rows(cat.pending)
+    exports = {
+        f["version"]: f["download"] for a, f in helper if a == "export"
+    }
+    local = "current" if current_local else "original"
+    remote = "original" if current_local else "current"
+    assert exports[local] is False
+    if policy == "download":
+        assert "Known size 0 bytes, 1 unknown" in out.getvalue()
+        assert exports[remote] is True
+        assert row["status"] == "local"
+    else:
+        assert remote not in exports and row["status"] == "online"
+        assert row["incomplete"] and "skipped" in row["notes"][0]
+        assert bool(row.get("frames")) == current_local
+        assert bool(row.get("md5")) != current_local
+
+
+def test_cancellation_between_versions(monkeypatch, movie, helper):
+    stop = threading.Event()
+    calls = []
+
+    def inspect(row, version, tools, download):
+        calls.append(version)
+        stop.set()
+        return dict(size=1)
+
+    monkeypatch.setattr(photos, "_inspect", inspect)
+    movie.update(status="online", currentLocal=False, originalLocal=False)
+    with ThreadPoolExecutor(
+        max_workers=1, initializer=cloud.init_worker, initargs=(stop,)
+    ) as pool:
+        task = pool.submit(photos.inspect, movie, None, True)
+        with pytest.raises(CancelledError):
+            task.result(timeout=5)
+    assert calls == ["current"]
 
 
 def test_large_file_uses_free_space(movie, helper, tmp_path):

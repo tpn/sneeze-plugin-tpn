@@ -1,14 +1,133 @@
 """Cloud classification and transfer controls without real provider access."""
 
+import io
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from sneeze.tpn.video_report import cloud
+from sneeze.tpn.video_report import catalog, cloud, media, scan
+from sneeze.tpn.video_report.settings import Settings
+
+
+def test_interrupt_drops_waiting_download(monkeypatch, tmp_path):
+    # Both workers are running. Cancelling the second future alone would
+    # allow another download to begin as soon as the first releases the gate.
+    root = tmp_path.resolve() / "movies"
+    root.mkdir()
+    for i in range(2):
+        (root / f"{i}.mov").write_bytes(b"stub")
+    calls = []
+    both = threading.Barrier(2)
+    started = threading.Event()
+    worker = scan.inspect
+
+    def inspect(*args):
+        both.wait(timeout=5)
+        return worker(*args)
+
+    def download(path):
+        calls.append(path)
+        started.set()
+        assert cloud._worker.cancel.wait(5)
+
+    def interrupt(*args, **kwargs):
+        assert started.wait(5)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(catalog, "SNEEZE_RUN_DIR", str(tmp_path))
+    monkeypatch.setattr(cloud, "protect", lambda: None)
+    monkeypatch.setattr(cloud, "describe", lambda *_: ("Cloud", "online"))
+    monkeypatch.setattr(cloud, "hydrate", download)
+    monkeypatch.setattr(scan, "inspect", inspect)
+    monkeypatch.setattr(scan, "wait", interrupt)
+    monkeypatch.setattr(
+        media.Tools, "find", lambda _: media.Tools("probe", "tool", None)
+    )
+    with catalog.writer(tmp_path / "movies.html", create=True) as cat:
+        roots = cat.begin([str(root)])
+        with pytest.raises(KeyboardInterrupt):
+            scan.scan(cat, roots, Settings(cloud="download"), io.StringIO())
+        assert cat.index() == {}
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("kind", ["provider", "media"])
+def test_running_helper_stops_on_cancel(monkeypatch, kind):
+    stop = threading.Event()
+    started = threading.Event()
+    processes = []
+    launch = subprocess.Popen
+
+    def observe(*args, **kwargs):
+        if os.name == "nt":
+            assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
+        child = launch(*args, **kwargs)
+        processes.append(child)
+        started.set()
+        return child
+
+    monkeypatch.setattr(cloud.subprocess, "Popen", observe)
+    with ThreadPoolExecutor(
+        max_workers=1, initializer=cloud.init_worker, initargs=(stop,)
+    ) as pool:
+        cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
+        if kind == "media":
+            task = pool.submit(media.run, cmd)
+        else:
+            task = pool.submit(
+                cloud.provider_run, cmd, timeout=15, payload=b"request"
+            )
+        assert started.wait(5)
+        stop.set()
+        with pytest.raises(CancelledError):
+            task.result(timeout=5)
+    assert processes[0].poll() is not None
+
+
+def test_hash_stops_before_next_block():
+    stop = threading.Event()
+    reads = []
+
+    class Stream(io.BytesIO):
+        def read(self, size):
+            assert not reads, "Read past the cancellation request"
+            reads.append(size)
+            stop.set()
+            return b"chunk"
+
+    path = SimpleNamespace(open=lambda _: Stream())
+    with ThreadPoolExecutor(
+        max_workers=1, initializer=cloud.init_worker, initargs=(stop,)
+    ) as pool:
+        with pytest.raises(CancelledError):
+            pool.submit(media.checksum, path).result(timeout=5)
+    assert reads == [1024 * 1024]
+
+
+def test_helper_retains_payload_after_timeout_poll():
+    command = (
+        "import sys,time; data=sys.stdin.buffer.read(); "
+        "time.sleep(0.4); sys.stdout.buffer.write(data)"
+    )
+    with ThreadPoolExecutor(
+        max_workers=1,
+        initializer=cloud.init_worker,
+        initargs=(threading.Event(),),
+    ) as pool:
+        result = pool.submit(
+            cloud.provider_run,
+            [sys.executable, "-c", command],
+            timeout=5,
+            payload=b"hello",
+            check=True,
+        ).result(timeout=10)
+    assert result.stdout == b"hello"
 
 
 @pytest.mark.parametrize(

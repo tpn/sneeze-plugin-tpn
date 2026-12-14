@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
 
-from .cloud import filesystem_metadata, process_env
+from . import cloud
+from .cloud import filesystem_metadata
 from .settings import executable
 
 VIDEO_EXTENSIONS = {
@@ -54,13 +55,7 @@ DEMUXERS = (
 
 
 def run(args):
-    result = subprocess.run(
-        args,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        env=process_env(),
-        timeout=120,
-    )
+    result = cloud.provider_run(args, timeout=120)
     if result.returncode:
         reason = result.stderr.decode("utf-8", "replace").strip()
         raise ValueError(reason[:500] or "Media tool failed")
@@ -73,10 +68,12 @@ def signature(info):
 
 
 def checksum(path):
+    cloud.check_cancelled()
     digest = hashlib.md5(usedforsecurity=False)
     with path.open("rb") as stream:
         while block := stream.read(1024 * 1024):
             digest.update(block)
+            cloud.check_cancelled()
         if stream.tell() != path.stat().st_size:
             raise OSError("Incomplete read, retry after download")
     return digest.hexdigest()
