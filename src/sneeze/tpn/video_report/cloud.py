@@ -402,7 +402,15 @@ def filesystem_metadata(path, info):
         if tag_key not in fields.get("Extended attributes", []):
             return fields
         with suppress(
-            OSError, ValueError, plistlib.InvalidFileException, ExpatError
+            OSError,
+            ValueError,
+            plistlib.InvalidFileException,
+            ExpatError,
+            # plistlib may raise these for malformed XML dates and values.
+            AttributeError,
+            TypeError,
+            OverflowError,
+            RecursionError,
         ):
             if sys.platform == "darwin":
                 data = _mac_xattr(path, tag_key)

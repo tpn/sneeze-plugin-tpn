@@ -407,6 +407,17 @@ def test_only_finder_tag_values_are_read(monkeypatch):
     )
     fields = cloud.filesystem_metadata("sample", SimpleNamespace())
     assert fields == {"Extended attributes": [key]}
+    bad_date = (
+        b'<?xml version="1.0"?><plist><array>'
+        b"<date>invalid</date></array></plist>"
+    )
+    monkeypatch.setattr(
+        cloud,
+        "_mac_xattr",
+        lambda path, name=None: bad_date if name else key.encode(),
+    )
+    fields = cloud.filesystem_metadata("sample", SimpleNamespace())
+    assert fields == {"Extended attributes": [key]}
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin xattr ABI")
