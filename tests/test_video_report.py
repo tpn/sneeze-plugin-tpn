@@ -389,6 +389,29 @@ def link_directory(link, target):
         link.symlink_to(target, target_is_directory=True)
 
 
+@pytest.mark.parametrize("action", ["unpublish", "forget"])
+def test_revoke_prefers_registered_path_over_replaced_link(
+    run, tmp_path, action
+):
+    movie = clip(tmp_path / "Movies")
+    a = tmp_path / "A" / run.path.name
+    b = tmp_path / "B" / run.path.name
+    run(movie, output=str(a))
+    run(movie, output=str(b))
+    first, second = (catalog.published(p)["id"] for p in (a, b))
+    a.parent.rename(tmp_path / "detached")
+    link_directory(a.parent, b.parent)
+    run(output=str(a), **{action: True})
+    assert registry.locate(first) is None
+    assert registry.locate(second) == b
+    assert bool(registry.check(a, first)) == (action == "unpublish")
+    # A directory alias without its own registration still resolves to B.
+    alias = tmp_path / "alias"
+    link_directory(alias, b.parent)
+    run(output=str(alias / b.name), **{action: True})
+    assert registry.locate(second) is None
+
+
 def test_withdraw_resolves_link_before_parent(run, tmp_path, monkeypatch):
     movie = clip(tmp_path / "Movies")
     run(movie)

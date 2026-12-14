@@ -1,7 +1,9 @@
 """Private, synthetic HTTP fixtures. No personal reports or certificates."""
 
+import hashlib
 import http.client
 import io
+import json
 import os
 import shutil
 import socket
@@ -120,6 +122,35 @@ def test_conflicting_listener_blocks_publication(
         local_report(refresh=True, no_serve=True)
     assert local_report.output.read_bytes() == saved
     assert catalog.published(local_report.output) == before
+
+
+def test_legacy_viewer_requires_restart_before_publication(
+    isolated, local_report, tmp_path, monkeypatch
+):
+    # The previous worker hashed the same options without a protocol.
+    encoded = json.dumps(daemon._options(isolated), sort_keys=True).encode()
+    status = dict(
+        phase="ready",
+        pid=1,
+        url=server.origin(isolated),
+        bound=isolated.host,
+        config=hashlib.sha256(encoded).hexdigest(),
+    )
+    stopped = []
+    monkeypatch.setattr(daemon, "_state", lambda _: status)
+    monkeypatch.setattr(daemon, "_active", lambda _: True)
+    monkeypatch.setattr(daemon, "_stop", lambda _, s: stopped.append(s))
+    monkeypatch.setattr(daemon, "_verify", lambda *_: pytest.fail("reuse"))
+    out = io.StringIO()
+    with pytest.raises(RuntimeError, match="--restart"):
+        daemon.control("serve", isolated, out)
+    with pytest.raises(RuntimeError, match="--restart"):
+        local_report(tmp_path)
+    assert not registry.reports()
+    assert not local_report.output.exists()
+    assert daemon.control("status", None, out) == status["url"]
+    daemon.control("stop", None, out)
+    assert stopped == [status]
 
 
 def test_controls_survive_broken_settings(isolated, tmp_path, monkeypatch):

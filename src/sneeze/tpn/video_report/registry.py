@@ -100,21 +100,23 @@ def forget(output: Path):
 
 
 def _revoke(output, *, forget):
-    # Match creation's physical parent before any lexical normalization.
-    # A link followed by '..' can identify a different registered report.
     output = Path(output).absolute()
     needs_parent = ".." in output.parts
-    try:
-        output = output.parent.resolve(strict=needs_parent) / output.name
-    except OSError as exc:
-        if needs_parent:
-            raise ValueError(
-                "Use the registered output path without '..' while offline"
-            ) from exc
-        # A clean registered path remains usable on an unavailable drive.
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = _by_output(db, output)
+        # A registered directory might now be offline or point at another
+        # report. Prefer its stored path unless '..' requires physical
+        # resolution before any lexical normalization.
+        row = None if needs_parent else _by_output(db, output)
+        if row is None:
+            try:
+                parent = output.parent.resolve(strict=needs_parent)
+            except OSError as exc:
+                raise ValueError(
+                    "Use the registered output path without '..' "
+                    "while offline"
+                ) from exc
+            row = _by_output(db, parent / output.name)
         if not row:
             raise ValueError("No registered report at this output path")
         if forget:

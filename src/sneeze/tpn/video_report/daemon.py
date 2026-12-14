@@ -31,6 +31,10 @@ from . import cloud
 from .server import ViewerServer, origin, tls_context
 from .settings import executable
 
+# Bump when an older worker cannot enforce the current publication rules.
+# Version 2 requires the registry's per-entry catalog hashes.
+VIEWER_PROTOCOL = 2
+
 
 def _runtime():
     folder = Path(config.SNEEZE_RUN_DIR) / "video-report" / "server"
@@ -100,8 +104,9 @@ def _state(root):
 
 
 def _fingerprint(options):
+    identity = {"protocol": VIEWER_PROTOCOL, "options": options}
     return hashlib.sha256(
-        json.dumps(options, sort_keys=True).encode()
+        json.dumps(identity, sort_keys=True).encode()
     ).hexdigest()
 
 
@@ -344,8 +349,8 @@ def _check_listener(status, options):
         options
     ):
         raise RuntimeError(
-            "Viewer already running with other settings. "
-            "Use --restart to reload them."
+            "Running viewer has different settings or an incompatible "
+            "version. Use --restart to reload the viewer."
         )
     try:
         _verify(status["bound"], SimpleNamespace(**options))
