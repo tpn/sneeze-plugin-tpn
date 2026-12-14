@@ -172,6 +172,12 @@ def _generate(
     roots = list(inputs)
     root_types = previous.get("rootTypes", {}) | inputs
     issues = previous.get("issues", [])
+    # A first scan records its intent before discovery asks for permission
+    # so it can be resumed if the user declines.
+    if action != "create" and (PHOTOS in old_roots or PHOTOS in roots):
+        from . import photos
+
+        photos.require_access(prompt=PHOTOS in roots)
     if action == "prune_missing":
         if not _prune(cat, out):
             return None
@@ -210,7 +216,9 @@ def _generate(
     roots = list(dict.fromkeys(old_roots + roots))
     rows = cat.rows(cat.pending)
     if PHOTOS in roots:
-        allowed = catalog.allowed(list(rows))
+        # Permission can change during the scan. Keep the checkpoint intact
+        # on denial. Only an authorized result can confirm removals.
+        allowed = catalog.allowed(list(rows), strict=True)
         permitted = {r["id"] for r in allowed}
         for key, ref in cat.index().items():
             if ref["id"] not in permitted:

@@ -2,6 +2,8 @@
 
 import io
 import json
+import plistlib
+import subprocess
 import sys
 import threading
 from concurrent.futures import CancelledError, ThreadPoolExecutor
@@ -12,7 +14,14 @@ from urllib.request import url2pathname
 
 import pytest
 
-from sneeze.tpn.video_report import catalog, cloud, media, photos, scan
+from sneeze.tpn.video_report import (
+    catalog,
+    cloud,
+    media,
+    photos,
+    report,
+    scan,
+)
 from sneeze.tpn.video_report.settings import Settings
 
 
@@ -268,6 +277,163 @@ def test_denial_and_version(monkeypatch, movie):
     )
     with pytest.raises(OSError, match="Unsupported"):
         list(photos.discover())
+
+
+@pytest.fixture
+def photo_report(tmp_path, monkeypatch, movie):
+    monkeypatch.setattr(catalog, "SNEEZE_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr(
+        report.registry.config, "SNEEZE_DATA_DIR", str(tmp_path / "data")
+    )
+    monkeypatch.setattr(report, "settings", lambda _: Settings())
+    monkeypatch.setattr(cloud, "protect", lambda: None)
+    monkeypatch.setattr(
+        report.daemon,
+        "publication",
+        lambda _: pytest.fail("Unexpected publication"),
+    )
+    monkeypatch.setattr(
+        report, "scan", lambda *a, **kw: pytest.fail("Unexpected scan")
+    )
+    output = tmp_path / "example.html"
+    with catalog.writer(output, create=True) as cat:
+        cat.begin([])
+        for ident in (movie["photoId"], "gone", "changed"):
+            row = dict(movie, photoId=ident)
+            cat.put(scan.PHOTOS + "/" + ident, row, [scan.PHOTOS])
+        cat.put("file", dict(status="local", name="file.mov"), ["file"])
+        header = dict(id=cat.id, roots=[scan.PHOTOS], count=4)
+        digest = report.save_report(cat, header, cat.rows(cat.pending))
+        cat.publish(header, digest)
+
+    def run(action):
+        out = io.StringIO()
+        inputs = [str(tmp_path)] if action == "amend" else []
+        report.execute(
+            inputs, {action: True, "output": str(output)}, out, out
+        )
+
+    return output, run
+
+
+@pytest.mark.parametrize(
+    "action", ["render", "publish", "amend", "refresh", "prune_missing"]
+)
+def test_denial_hides_photos_without_modifying_report(
+    photo_report, monkeypatch, action
+):
+    output, run = photo_report
+
+    def denied(action, **fields):
+        assert action == "authorized"
+        raise PermissionError("Allow Photos access")
+
+    monkeypatch.setattr(photos, "_request", denied)
+    database = catalog.database(output)
+    before = database.read_bytes(), output.read_bytes()
+    with catalog.writer(output) as cat:
+        row = next(r for r in cat.rows(cat.active) if r.get("photoId"))
+    assert catalog.lookup(output, row["id"]) is None
+    assert [r["name"] for r in catalog.published(output)["rows"]] == [
+        "file.mov"
+    ]
+    with pytest.raises(PermissionError, match="Allow Photos access"):
+        run(action)
+    assert before == (database.read_bytes(), output.read_bytes())
+    assert not report.registry.reports()
+
+
+def test_late_denial_preserves_checkpoint_and_retry(
+    photo_report, monkeypatch, movie
+):
+    output, run = photo_report
+    before = output.read_bytes()
+
+    def revoked(action, ids):
+        if not ids:
+            return {"rows": []}
+        raise PermissionError("Allow Photos access")
+
+    monkeypatch.setattr(photos, "_request", revoked)
+    with pytest.raises(PermissionError):
+        run("render")
+    assert output.read_bytes() == before
+    with catalog.writer(output) as cat:
+        assert cat.pending is not None
+        assert list(cat.rows(cat.active)) == list(cat.rows(cat.pending))
+    checkpoint = catalog.database(output).read_bytes()
+    with pytest.raises(PermissionError):
+        run("resume")
+    assert catalog.database(output).read_bytes() == checkpoint
+
+    def restored(action, ids):
+        changed = dict(movie, photoId="changed", signature=["new"])
+        return {"rows": [movie, changed] if ids else []}
+
+    monkeypatch.setattr(photos, "_request", restored)
+    run("resume")
+    with catalog.writer(output) as cat:
+        assert cat.pending is None
+        assert {r.get("photoId") for r in cat.rows(cat.active)} == {
+            movie["photoId"],
+            None,
+        }
+    assert catalog.published(output)["count"] == 2
+
+
+def test_only_finder_tag_values_are_read(monkeypatch):
+    key = "com.apple.metadata:_kMDItemUserTags"
+
+    def read(path, name=None):
+        if name is None:
+            return b"other\0" + key.encode() + b"\0"
+        assert name == key
+        return plistlib.dumps(
+            ["Blue\n4", 2, "Movie"], fmt=plistlib.FMT_BINARY
+        )
+
+    monkeypatch.setattr(cloud, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(cloud, "_mac_xattr", read)
+    assert cloud.filesystem_metadata("sample", SimpleNamespace()) == {
+        "Extended attributes": [key, "other"],
+        "Finder tags": ["Blue", "Movie"],
+    }
+    monkeypatch.setattr(
+        cloud,
+        "_mac_xattr",
+        lambda path, name=None: (
+            b'<?xml version="1.0"?><plist>' if name else key.encode()
+        ),
+    )
+    fields = cloud.filesystem_metadata("sample", SimpleNamespace())
+    assert fields == {"Extended attributes": [key]}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin xattr ABI")
+def test_darwin_attributes_on_synthetic_file(tmp_path):
+    sample = tmp_path / "movie \u6771.mov"
+    sample.touch()
+    key = "com.apple.metadata:_kMDItemUserTags"
+
+    def write(name, data):
+        subprocess.run(
+            ["/usr/bin/xattr", "-wx", name, data.hex(), sample], check=True
+        )
+
+    write("other", b"unrelated data")
+    write(key, plistlib.dumps(["Blue\n4", "Movie"], fmt=plistlib.FMT_BINARY))
+    fields = cloud.filesystem_metadata(sample, sample.stat())
+    assert key in fields["Extended attributes"]
+    assert "other" in fields["Extended attributes"]
+    assert "unrelated data" not in str(fields)
+    assert fields["Finder tags"] == ["Blue", "Movie"]
+    link = tmp_path / "link"
+    link.symlink_to(sample)
+    assert "Finder tags" not in cloud.filesystem_metadata(link, link.lstat())
+    write(key, b"invalid")
+    assert "Finder tags" not in cloud.filesystem_metadata(
+        sample, sample.stat()
+    )
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="non-Mac only")

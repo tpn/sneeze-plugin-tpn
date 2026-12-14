@@ -12,6 +12,7 @@ from concurrent.futures import CancelledError
 from contextlib import suppress
 from functools import cache
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from .settings import PREFIX
 
@@ -343,6 +344,41 @@ def hydrate(path: Path):
         time.sleep(0.5)
 
 
+@cache
+def _mac_xattrs():
+    """Bind Darwin's sys/xattr.h variants, absent from macOS CPython."""
+    lib = ctypes.CDLL(None, use_errno=True)
+    ptr, text = ctypes.c_void_p, ctypes.c_char_p
+    size, opt = ctypes.c_size_t, ctypes.c_int
+    lib.listxattr.argtypes = [text, ptr, size, opt]
+    lib.getxattr.argtypes = [text, text, ptr, size, ctypes.c_uint32, opt]
+    lib.listxattr.restype = lib.getxattr.restype = ctypes.c_ssize_t
+    return lib
+
+
+def _mac_xattr(path, name=None):
+    lib = _mac_xattrs()
+    raw = os.fsencode(path)
+
+    def read(buffer, length):
+        # XATTR_NOFOLLOW prevents following a replaced leaf.
+        if name is None:
+            return lib.listxattr(raw, buffer, length, 1)
+        return lib.getxattr(raw, os.fsencode(name), buffer, length, 0, 1)
+
+    size = read(None, 0)
+    # Skip oversized metadata, unsupported filesystems and concurrent edits.
+    if not 0 <= size <= 1024 * 1024:
+        raise OSError("Extended attributes unavailable or too large")
+    if not size:
+        return b""
+    buffer = ctypes.create_string_buffer(size)
+    length = read(buffer, size)
+    if not 0 <= length <= size:
+        raise OSError("Extended attributes changed")
+    return buffer.raw[:length]
+
+
 def filesystem_metadata(path, info):
     fields = {}
     flags = getattr(info, "st_file_attributes", 0)
@@ -353,12 +389,25 @@ def filesystem_metadata(path, info):
             fields["Cloud attributes"] = cloud
     if tag := getattr(info, "st_reparse_tag", 0):
         fields["Reparse tag"] = hex(tag)
-    if hasattr(os, "listxattr"):
+    if sys.platform == "darwin" or hasattr(os, "listxattr"):
+        tag_key = "com.apple.metadata:_kMDItemUserTags"
         with suppress(OSError):
-            fields["Extended attributes"] = sorted(os.listxattr(path))
+            if sys.platform == "darwin":
+                names = _mac_xattr(path).split(b"\0")
+                keys = [os.fsdecode(name) for name in names if name]
+            else:
+                keys = os.listxattr(path)
+            fields["Extended attributes"] = sorted(keys)
         # Do not dump arbitrary xattr or alternate data stream contents.
-        with suppress(OSError, ValueError, plistlib.InvalidFileException):
-            data = os.getxattr(path, "com.apple.metadata:_kMDItemUserTags")
+        if tag_key not in fields.get("Extended attributes", []):
+            return fields
+        with suppress(
+            OSError, ValueError, plistlib.InvalidFileException, ExpatError
+        ):
+            if sys.platform == "darwin":
+                data = _mac_xattr(path, tag_key)
+            else:
+                data = os.getxattr(path, tag_key)
             names = plistlib.loads(data)
             if isinstance(names, list):
                 fields["Finder tags"] = [

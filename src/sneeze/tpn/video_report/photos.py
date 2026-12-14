@@ -166,14 +166,28 @@ def has_local_version(row):
     return any(_local(row, version) for version in _versions(row))
 
 
-def authorized(ids: list[str], signatures=None) -> set[str]:
-    """Fail closed on denial or a stale asset, including for cached views."""
+def require_access(*, prompt=False):
+    """Check library access before creating or updating a scan checkpoint."""
+    if prompt:
+        _request("authorize")
+    else:
+        # Check permission and library availability without fetching media
+        # or asking for fresh permission on an unrelated report action.
+        _request("authorized", ids=[])
+
+
+def authorized(ids: list[str], signatures=None, strict=False) -> set[str]:
+    """Hide denied assets from readers. Writers must distinguish denial."""
     if not ids:
         return set()
+    denial = None
     try:
         rows = _request("authorized", ids=ids)["rows"]
-    except PermissionError:
+    except PermissionError as error:
+        denial = error
         rows = []
+    if not isinstance(rows, list):
+        raise OSError("Invalid Photos authorization response")
     expected = set(ids)
     allowed = {
         r["photoId"]
@@ -190,6 +204,8 @@ def authorized(ids: list[str], signatures=None) -> set[str]:
             if key[0] in expected and actual.get(key[0]) != key[1]:
                 item.invalid = True
         _sweep()
+    if strict and denial is not None:
+        raise denial
     return allowed
 
 

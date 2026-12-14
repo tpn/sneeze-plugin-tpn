@@ -329,13 +329,13 @@ def _rows(db, generation):
         yield json.loads(row[0])
 
 
-def allowed(rows):
+def allowed(rows, *, strict=False):
     photos = {r["photoId"]: r["signature"] for r in rows if r.get("photoId")}
     if not photos:
         return rows
     from .photos import authorized
 
-    permitted = authorized(list(photos), photos)
+    permitted = authorized(list(photos), photos, strict)
     return [
         r for r in rows if not r.get("photoId") or r["photoId"] in permitted
     ]
