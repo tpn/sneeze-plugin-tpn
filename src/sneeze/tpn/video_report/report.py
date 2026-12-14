@@ -51,6 +51,7 @@ def parts(header, rows):
     page = (
         asset("report.html")
         .replace("/* style */", asset("report.css"))
+        .replace("/* theme */", asset("theme.js"))
         .replace("/* code */", asset("report.js"))
     )
     before, marker, after = page.partition("<!-- catalog -->")

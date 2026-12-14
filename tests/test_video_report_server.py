@@ -308,7 +308,10 @@ def movie(viewer, tmp_path):
 
 def test_registry_updates(viewer, movie):
     movie.output.write_text("Untrusted local file", encoding="utf-8")
-    assert b"&lt;Sunday&gt;" in request(viewer)[2]
+    _, picker_headers, picker = request(viewer)
+    assert b"&lt;Sunday&gt;" in picker
+    assert b'id="theme"' in picker and b'<script nonce="' in picker
+    assert "script-src 'nonce-" in picker_headers["Content-Security-Policy"]
     code, headers, body = request(viewer, movie.report)
     assert code == 200
     assert b"Untrusted local file" not in body
